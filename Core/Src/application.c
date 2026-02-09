@@ -230,7 +230,7 @@ static void retry_balance_cb(void) {
   ESPComm.request_balance(on_esp_balance_received);
 }
 static void retry_calendar_cb(void) {
-  app_log_debug("Retrying calendar request...");
+  app_log_debug("Requesting calendar...");
   ESPComm.request_calendar(4, on_esp_calendar_received);
 }
 static void cycle_view_cb(void) {
@@ -314,12 +314,14 @@ static void on_esp_error(const char* error) {
   } else if (strstr(error, "HTTP_") != NULL) {
     // Generic HTTP error - retry the current boot phase
     if (!boot_complete) {
-      if (StatusView.is_boot_complete()) {
-        // All phases complete, nothing to retry
-      } else {
-        // Retry based on current phase - check which phase is in progress
-        // For now, just log it - the specific error handlers above should catch most cases
-        app_log_debug("HTTP error during boot, waiting for next request");
+      if (StatusView.get_time_state() == BOOT_PHASE_IN_PROGRESS) {
+        Timer.in(ESP_RETRY_DELAY, retry_time_cb);
+      } else if (StatusView.get_weather_state() == BOOT_PHASE_IN_PROGRESS) {
+        Timer.in(ESP_RETRY_DELAY, retry_weather_cb);
+      } else if (StatusView.get_balance_state() == BOOT_PHASE_IN_PROGRESS) {
+        Timer.in(ESP_RETRY_DELAY, retry_balance_cb);
+      } else if (StatusView.get_calendar_state() == BOOT_PHASE_IN_PROGRESS) {
+        Timer.in(ESP_RETRY_DELAY, retry_calendar_cb);
       }
     }
   }
@@ -345,11 +347,11 @@ static void on_esp_balance_received(esp_balance_t* balance) {
   } else {
     app_log_error("Unable to fetch balance!");
   }
-  // Balance phase complete, start calendar phase
+  // Balance phase complete, start calendar phase after short delay
   if (!boot_complete) {
     StatusView.set_balance_state(BOOT_PHASE_COMPLETE);
     StatusView.set_calendar_state(BOOT_PHASE_IN_PROGRESS);
-    ESPComm.request_calendar(4, on_esp_calendar_received);
+    Timer.in(100, retry_calendar_cb);
   }
 }
 static void on_esp_calendar_received(esp_calendar_t* cal) {
@@ -495,14 +497,14 @@ static void init() {
   HAL_Delay(2000);
 
   // Configure player
-  // DFPlayerMini.setVolume(20);
-  // DFPlayerMini.setEQ(DFPLAYER_EQ_NORMAL);
+  DFPlayerMini.setVolume(28);
+  DFPlayerMini.setEQ(DFPLAYER_EQ_NORMAL);
 
   // Play first track from MP3 folder
   DFPlayerMini.playFromMP3Folder(1);
 
   gfxInit();
-  gdispGSetOrientation(gdispGetDisplay(0), GDISP_ROTATE_0);
+  gdispGSetOrientation(gdispGetDisplay(0), GDISP_ROTATE_90);
   clock_view = ClockView.init();
   flip_clock_view = FlipClockView.init();
   status_view = StatusView.init();
@@ -538,7 +540,7 @@ static void init() {
   ESPComm.request_status(on_esp_status_received);
   HAL_Delay(100);
 
-  NeoPixel.init(&htim2, TIM_CHANNEL_1, 7);
+  NeoPixel.init(&htim2, TIM_CHANNEL_1, 17);
   NeoPixel.setBrightness(50);            // 20% brightness
   NeoPixel.effectAlternating(255, 0, 0,  // Color 1: Red
                              0, 0, 255,  // Color 2: Blue

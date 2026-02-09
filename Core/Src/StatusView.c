@@ -170,6 +170,11 @@ static void set_calendar_state(boot_phase_state_t state) {
   calendar_state = state;
 }
 
+static boot_phase_state_t get_time_state(void) { return time_state; }
+static boot_phase_state_t get_weather_state(void) { return weather_state; }
+static boot_phase_state_t get_balance_state(void) { return balance_state; }
+static boot_phase_state_t get_calendar_state(void) { return calendar_state; }
+
 static bool is_boot_complete(void) {
   return wifi_state == BOOT_PHASE_COMPLETE &&
          time_state == BOOT_PHASE_COMPLETE &&
@@ -196,5 +201,9 @@ const struct statusview StatusView = {
     .set_weather_state = set_weather_state,
     .set_balance_state = set_balance_state,
     .set_calendar_state = set_calendar_state,
+    .get_time_state = get_time_state,
+    .get_weather_state = get_weather_state,
+    .get_balance_state = get_balance_state,
+    .get_calendar_state = get_calendar_state,
     .is_boot_complete = is_boot_complete,
 };
