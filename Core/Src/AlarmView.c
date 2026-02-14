@@ -28,6 +28,16 @@ static alarm_field_t selected_field = ALARM_FIELD_HOUR;
 // Animation state
 static int anim_frame = 0;
 
+// Alarm callbacks
+static alarm_callback_t cb_10min_before = NULL;
+static alarm_callback_t cb_5min_before = NULL;
+static alarm_callback_t cb_on_alarm = NULL;
+
+// Track which callbacks have fired (by the minute they fired at, -1 = not fired)
+static int16_t fired_10min = -1;
+static int16_t fired_5min = -1;
+static int16_t fired_alarm = -1;
+
 // Draw the road with animated dashed lines
 static void draw_road(int frame) {
   int road_y = 88;
@@ -344,6 +354,55 @@ static void load_from_backup(void) {
   // If magic doesn't match, keep defaults (7:00, disabled)
 }
 
+static void set_callbacks(alarm_callback_t on_10min_before, alarm_callback_t on_5min_before, alarm_callback_t on_alarm) {
+  cb_10min_before = on_10min_before;
+  cb_5min_before = on_5min_before;
+  cb_on_alarm = on_alarm;
+}
+
+// Convert RTC 12-hour time to minutes since midnight
+static int16_t rtc_to_minutes_since_midnight(RTC_TimeTypeDef* t) {
+  int16_t hours = t->Hours;
+  if (t->TimeFormat == RTC_HOURFORMAT12_AM) {
+    if (hours == 12) hours = 0;  // 12 AM = 0
+  } else {
+    if (hours != 12) hours += 12;  // PM: 1-11 PM = 13-23, 12 PM stays 12
+  }
+  return hours * 60 + t->Minutes;
+}
+
+static void check_alarm(void) {
+  if (!alarm_enabled) return;
+
+  RTC_TimeTypeDef currentTime;
+  RTC_DateTypeDef currentDate;
+  HAL_RTC_GetTime(&hrtc, &currentTime, RTC_FORMAT_BIN);
+  HAL_RTC_GetDate(&hrtc, &currentDate, RTC_FORMAT_BIN);  // Must call after GetTime
+
+  int16_t now = rtc_to_minutes_since_midnight(&currentTime);
+  int16_t alarm = alarm_hour * 60 + alarm_minute;
+  int16_t ten_before = (alarm - 10 + 1440) % 1440;
+  int16_t five_before = (alarm - 5 + 1440) % 1440;
+
+  if (now == ten_before && fired_10min != ten_before && cb_10min_before) {
+    cb_10min_before();
+    fired_10min = ten_before;
+  }
+  if (now == five_before && fired_5min != five_before && cb_5min_before) {
+    cb_5min_before();
+    fired_5min = five_before;
+  }
+  if (now == alarm && fired_alarm != alarm && cb_on_alarm) {
+    cb_on_alarm();
+    fired_alarm = alarm;
+  }
+
+  // Reset fired flags once we move past the alarm minute window
+  if (now != ten_before) fired_10min = -1;
+  if (now != five_before) fired_5min = -1;
+  if (now != alarm) fired_alarm = -1;
+}
+
 static View* init(void) {
   view.render = render;
   alarm_hour = 7;
@@ -368,4 +427,6 @@ const struct alarmview AlarmView = {
     .next_field = next_field,
     .adjust_selected = adjust_selected,
     .save = save_to_backup,
+    .set_callbacks = set_callbacks,
+    .check = check_alarm,
 };

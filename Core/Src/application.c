@@ -473,6 +473,38 @@ void rainbow_cycle(void) {
   NeoPixel.show();
   offset++;
 }
+// Alarm callbacks
+static void on_alarm_10min_before(void) {
+  NeoPixel.effectAlternating(255, 0, 0,  // Color 1: Red
+                             0, 0, 255,  // Color 2: Blue
+                             255,        // Full brightness
+                             150         // Fast alternation
+  );
+  DFPlayerMini.playFromMP3Folder(2000);
+  Timer.in(10000, NeoPixel.stopEffect);
+  app_log_debug("Alarm: 10 minutes before");
+}
+
+static void on_alarm_5min_before(void) {
+  NeoPixel.effectAlternating(255, 0, 0,  // Color 1: Red
+                             0, 0, 255,  // Color 2: Blue
+                             255,        // Full brightness
+                             150         // Fast alternation
+  );
+  DFPlayerMini.playFromMP3Folder(2001);
+  Timer.in(10000, NeoPixel.stopEffect);
+}
+
+static void on_alarm_triggered(void) {
+  NeoPixel.effectAlternating(255, 0, 0,  // Color 1: Red
+                             0, 0, 255,  // Color 2: Blue
+                             255,        // Full brightness
+                             150         // Fast alternation
+  );
+  DFPlayerMini.playFromMP3Folder(2002);
+  Timer.in(10000, NeoPixel.stopEffect);
+}
+
 // DFPlayer TX pin (directly connect to DFPlayer RX pin)
 #define DFPLAYER_TX_PORT GPIOA
 #define DFPLAYER_TX_PIN GPIO_PIN_9
@@ -500,15 +532,13 @@ static void init() {
   DFPlayerMini.setVolume(28);
   DFPlayerMini.setEQ(DFPLAYER_EQ_NORMAL);
 
-  // Play first track from MP3 folder
-  DFPlayerMini.playFromMP3Folder(1);
-
   gfxInit();
   gdispGSetOrientation(gdispGetDisplay(0), GDISP_ROTATE_90);
   clock_view = ClockView.init();
   flip_clock_view = FlipClockView.init();
   status_view = StatusView.init();
   alarm_view = AlarmView.init();
+  AlarmView.set_callbacks(on_alarm_10min_before, on_alarm_5min_before, on_alarm_triggered);
   calendar_view = CalendarView.init();
   bank_view = BankView.init();
 
@@ -541,13 +571,7 @@ static void init() {
   HAL_Delay(100);
 
   NeoPixel.init(&htim2, TIM_CHANNEL_1, 17);
-  NeoPixel.setBrightness(50);            // 20% brightness
-  NeoPixel.effectAlternating(255, 0, 0,  // Color 1: Red
-                             0, 0, 255,  // Color 2: Blue
-                             255,        // Full brightness
-                             150         // Fast alternation
-  );
-
+  NeoPixel.setBrightness(200);
   //  DFPlayerMini.init();
   //  DFPlayerMini.volumeAdjustSet(30);
 
@@ -621,6 +645,7 @@ static void run(void) {
 
     old_encoder_value = encoder_value;
   }
+  AlarmView.check();
   ESPComm.process();
   Disk.process();
   NeoPixel.updateEffect();

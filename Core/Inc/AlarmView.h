@@ -12,6 +12,9 @@ typedef enum {
   ALARM_FIELD_COUNT = 3
 } alarm_field_t;
 
+// Alarm callback function pointer type
+typedef void (*alarm_callback_t)(void);
+
 struct alarmview {
   View* (*init)(void);
   void (*set_alarm_hour)(uint8_t hour);
@@ -27,5 +30,9 @@ struct alarmview {
   void (*adjust_selected)(int8_t delta);
   // Persistence
   void (*save)(void);
+  // Alarm callbacks: 10 min before, 5 min before, and at alarm time
+  void (*set_callbacks)(alarm_callback_t on_10min_before, alarm_callback_t on_5min_before, alarm_callback_t on_alarm);
+  // Check current time against alarm - call from main loop
+  void (*check)(void);
 };
 extern const struct alarmview AlarmView;
