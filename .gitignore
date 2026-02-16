@@ -50,3 +50,4 @@ output.xml
 # Claude Code
 .claude/
 .cache/
+bin/JLinkRTTClientExe

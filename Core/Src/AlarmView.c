@@ -379,6 +379,9 @@ static void check_alarm(void) {
   HAL_RTC_GetTime(&hrtc, &currentTime, RTC_FORMAT_BIN);
   HAL_RTC_GetDate(&hrtc, &currentDate, RTC_FORMAT_BIN);  // Must call after GetTime
 
+  // Skip weekends (RTC WeekDay: 1=Mon..5=Fri are weekdays, 6=Sat, 7=Sun)
+  if (currentDate.WeekDay >= 6) return;
+
   int16_t now = rtc_to_minutes_since_midnight(&currentTime);
   int16_t alarm = alarm_hour * 60 + alarm_minute;
   int16_t ten_before = (alarm - 10 + 1440) % 1440;

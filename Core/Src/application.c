@@ -6,6 +6,7 @@ static View* clock_view;
 static View* flip_clock_view;
 static View* status_view;
 static View* alarm_view;
+static View* settings_view;
 static View* calendar_view;
 static View* bank_view;
 static bool boot_complete = false;
@@ -15,6 +16,8 @@ struct DigitalEncoderValue old_encoder_value;
 static uint8_t active_view = 0;
 // AlarmView editing state
 static bool alarm_view_active = false;
+// SettingsView editing state
+static bool settings_view_active = false;
 #define CLOCK_DISPLAY_TIME 30000           // 30 seconds on clock
 #define CALENDAR_DISPLAY_TIME 10000        // 10 seconds on calendar
 #define BANK_DISPLAY_TIME 10000            // 10 seconds on bank
@@ -234,16 +237,20 @@ static void retry_calendar_cb(void) {
   ESPComm.request_calendar(4, on_esp_calendar_received);
 }
 static void cycle_view_cb(void) {
-  active_view = (active_view + 1) % 3;  // Cycle through 0, 1, 2
-  // Schedule next switch based on which view we just switched to
+  // Find next enabled view
+  for (int i = 0; i < 3; i++) {
+    uint8_t next = (active_view + 1 + i) % 3;
+    if (SettingsView.is_view_enabled(next)) {
+      active_view = next;
+      break;
+    }
+  }
+  // Schedule next switch based on which view we landed on
   if (active_view == 0) {
-    // Switched to clock, show for 30 seconds
     Timer.in(CLOCK_DISPLAY_TIME, cycle_view_cb);
   } else if (active_view == 1) {
-    // Switched to calendar, show for 10 seconds
     Timer.in(CALENDAR_DISPLAY_TIME, cycle_view_cb);
   } else {
-    // Switched to bank, show for 10 seconds
     Timer.in(BANK_DISPLAY_TIME, cycle_view_cb);
   }
 }
@@ -539,6 +546,7 @@ static void init() {
   status_view = StatusView.init();
   alarm_view = AlarmView.init();
   AlarmView.set_callbacks(on_alarm_10min_before, on_alarm_5min_before, on_alarm_triggered);
+  settings_view = SettingsView.init();
   calendar_view = CalendarView.init();
   bank_view = BankView.init();
 
@@ -588,6 +596,8 @@ static void run(void) {
   if (boot_complete) {
     if (alarm_view_active) {
       alarm_view->render();
+    } else if (settings_view_active) {
+      settings_view->render();
     } else if (active_view == 0) {
       flip_clock_view->render();
     } else if (active_view == 1) {
@@ -609,8 +619,9 @@ static void run(void) {
     if (encoder_value.encoder_value > old_encoder_value.encoder_value) {
       app_log_debug("rotary encoder forward");
       if (alarm_view_active) {
-        // Adjust selected field value up
         AlarmView.adjust_selected(1);
+      } else if (settings_view_active) {
+        SettingsView.adjust_selected(1);
       } else {
         // Switch to alarm view
         alarm_view_active = true;
@@ -618,8 +629,9 @@ static void run(void) {
     } else if (encoder_value.encoder_value < old_encoder_value.encoder_value) {
       app_log_debug("rotary encoder backward");
       if (alarm_view_active) {
-        // Adjust selected field value down
         AlarmView.adjust_selected(-1);
+      } else if (settings_view_active) {
+        SettingsView.adjust_selected(-1);
       } else {
         // Switch to alarm view
         alarm_view_active = true;
@@ -630,16 +642,25 @@ static void run(void) {
     if (encoder_value.button_pressed) {
       app_log_debug("rotary encoder button");
       if (alarm_view_active) {
-        // Check if we're on the last field
         if (AlarmView.get_selected_field() == ALARM_FIELD_ENABLED) {
-          // Save alarm settings and exit alarm view
           AlarmView.save();
           alarm_view_active = false;
-          AlarmView.set_selected_field(ALARM_FIELD_HOUR);  // Reset for next time
+          AlarmView.set_selected_field(ALARM_FIELD_HOUR);
         } else {
-          // Cycle to next field in alarm view
           AlarmView.next_field();
         }
+      } else if (settings_view_active) {
+        if (SettingsView.get_selected_field() == SETTINGS_FIELD_BANK) {
+          // Last field — save and exit
+          SettingsView.save();
+          settings_view_active = false;
+          SettingsView.set_selected_field(SETTINGS_FIELD_CLOCK);
+        } else {
+          SettingsView.next_field();
+        }
+      } else {
+        // Not in alarm or settings — enter settings view
+        settings_view_active = true;
       }
     }
 

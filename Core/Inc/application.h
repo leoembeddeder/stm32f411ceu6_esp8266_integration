@@ -7,6 +7,7 @@
 #endif
 
 #include "AlarmView.h"
+#include "SettingsView.h"
 #include "BankView.h"
 #include "CalendarView.h"
 #include "ClockView.h"
