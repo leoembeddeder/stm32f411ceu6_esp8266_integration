@@ -3,10 +3,6 @@
 
 extern RTC_HandleTypeDef hrtc;
 
-// Backup register format: [31:16] magic, [15:8] hour, [7:1] minute, [0] enabled
-#define ALARM_BACKUP_REG RTC_BKP_DR1
-#define ALARM_MAGIC 0xA1A2
-
 static View view;
 
 // Display dimensions
@@ -170,11 +166,38 @@ static void draw_school_bus(int frame) {
   gdispCloseFont(font);
 }
 
+// Right margin between the switch and the display edge
+#define SWITCH_RIGHT_MARGIN 8
+
+// Knob must be sized to fully contain the wider of "ON"/"OFF" at the switch's
+// font, rather than a fixed radius that "OFF" can overflow.
+static int toggle_switch_width(void) {
+  font_t font = gdispOpenFont("DejaVuSans10");
+  int on_width = gdispGetStringWidth("ON", font);
+  int off_width = gdispGetStringWidth("OFF", font);
+  gdispCloseFont(font);
+  int max_label_width = (off_width > on_width) ? off_width : on_width;
+  int knob_radius = (max_label_width / 2) + 2;
+  int switch_height = knob_radius * 2 + 4;
+  return switch_height + max_label_width + 6;
+}
+
+// Left edge the switch will be drawn at, anchored to the display's right edge
+static int toggle_switch_x(void) {
+  return DISPLAY_WIDTH - SWITCH_RIGHT_MARGIN - toggle_switch_width();
+}
+
 // Draw on/off toggle switch (black and white)
 static void draw_toggle_switch(int x, int y, bool is_on, bool is_selected) {
-  int switch_width = 50;
-  int switch_height = 24;
-  int knob_radius = 9;
+  font_t font = gdispOpenFont("DejaVuSans10");
+  int on_width = gdispGetStringWidth("ON", font);
+  int off_width = gdispGetStringWidth("OFF", font);
+  int font_height = gdispGetFontMetric(font, fontHeight);
+  int max_label_width = (off_width > on_width) ? off_width : on_width;
+
+  int knob_radius = (max_label_width / 2) + 2;
+  int switch_height = knob_radius * 2 + 4;
+  int switch_width = switch_height + max_label_width + 6;
 
   // Switch track outline - double box if selected
   gdispDrawBox(x, y, switch_width, switch_height, White);
@@ -182,28 +205,37 @@ static void draw_toggle_switch(int x, int y, bool is_on, bool is_selected) {
     gdispDrawBox(x - 2, y - 2, switch_width + 4, switch_height + 4, White);
   }
 
-  // Knob position - filled circle on the active side
+  // Knob position - filled circle on the active side, sized to fully cover
+  // whichever label it sits on
   int knob_x = is_on ? (x + switch_width - knob_radius - 3) : (x + knob_radius + 3);
   int knob_y = y + switch_height / 2;
   gdispFillCircle(knob_x, knob_y, knob_radius, White);
 
+  // Center each label under where its own knob position would be
+  int off_x = x + 6;
+  int on_x = x + switch_width - on_width - 6;
+  int label_y = y + (switch_height - font_height) / 2;
+
   // Draw both labels - text under knob is black, other is white
-  font_t font = gdispOpenFont("DejaVuSans10");
   if (is_on) {
     // Knob is on right covering ON - draw ON in black, OFF in white
-    gdispDrawString(x + 4, y + 7, "OFF", font, White);
-    gdispDrawString(x + switch_width - 18, y + 7, "ON", font, Black);
+    gdispDrawString(off_x, label_y, "OFF", font, White);
+    gdispDrawString(on_x, label_y, "ON", font, Black);
   } else {
     // Knob is on left covering OFF - draw OFF in black, ON in white
-    gdispDrawString(x + 4, y + 7, "OFF", font, Black);
-    gdispDrawString(x + switch_width - 18, y + 7, "ON", font, White);
+    gdispDrawString(off_x, label_y, "OFF", font, Black);
+    gdispDrawString(on_x, label_y, "ON", font, White);
   }
   gdispCloseFont(font);
 }
 
 // Draw the time display with selection highlight
 static void draw_alarm_time(void) {
-  font_t font = gdispOpenFont("DejaVuSans24");
+  // One size down from 24pt to leave real headroom next to the switch -
+  // "12:00PM" at 24pt leaves next to no margin once the switch is sized to
+  // properly contain "OFF" (see toggle_switch_width above).
+  font_t font = gdispOpenFont("DejaVuSans20");
+  int font_height = gdispGetFontMetric(font, fontHeight);
 
   uint8_t display_hour = alarm_hour;
   const char* ampm = "AM";
@@ -218,35 +250,45 @@ static void draw_alarm_time(void) {
     ampm = "PM";
   }
 
-  int text_x = 8;
-  int text_y = CONTROL_AREA_Y + 15;
-
   // Draw hour
   char hour_str[4];
   snprintf(hour_str, sizeof(hour_str), "%d", display_hour);
   int hour_width = gdispGetStringWidth(hour_str, font);
-
-  if (selected_field == ALARM_FIELD_HOUR) {
-    // Draw underline for selected hour
-    gdispDrawLine(text_x, text_y + 26, text_x + hour_width, text_y + 26, White);
-    gdispDrawLine(text_x, text_y + 27, text_x + hour_width, text_y + 27, White);
-  }
-  gdispDrawString(text_x, text_y, hour_str, font, White);
-  text_x += hour_width;
-
-  // Draw colon
-  gdispDrawString(text_x, text_y, ":", font, White);
-  text_x += gdispGetStringWidth(":", font);
 
   // Draw minute
   char min_str[4];
   snprintf(min_str, sizeof(min_str), "%02d", alarm_minute);
   int min_width = gdispGetStringWidth(min_str, font);
 
+  int colon_width = gdispGetStringWidth(":", font);
+  int ampm_width = gdispGetStringWidth(ampm, font);
+  int total_width = hour_width + colon_width + min_width + ampm_width;
+
+  // Right-anchor against the switch's actual position so a 2-digit hour
+  // (10/11/12) can't push the AM/PM text into the switch.
+  int text_x = toggle_switch_x() - 6 - total_width;
+  if (text_x < 5) text_x = 5;  // don't run off the left edge in the extreme case
+  int text_y = CONTROL_AREA_Y + 15;
+
+  int underline_y = text_y + font_height;
+
+  if (selected_field == ALARM_FIELD_HOUR) {
+    // Draw underline for selected hour
+    gdispDrawLine(text_x, underline_y, text_x + hour_width, underline_y, White);
+    gdispDrawLine(text_x, underline_y + 1, text_x + hour_width, underline_y + 1, White);
+  }
+  gdispDrawString(text_x, text_y, hour_str, font, White);
+  text_x += hour_width;
+
+  // Draw colon
+  gdispDrawString(text_x, text_y, ":", font, White);
+  text_x += colon_width;
+
+  // Draw minute
   if (selected_field == ALARM_FIELD_MINUTE) {
     // Draw underline for selected minute
-    gdispDrawLine(text_x, text_y + 26, text_x + min_width, text_y + 26, White);
-    gdispDrawLine(text_x, text_y + 27, text_x + min_width, text_y + 27, White);
+    gdispDrawLine(text_x, underline_y, text_x + min_width, underline_y, White);
+    gdispDrawLine(text_x, underline_y + 1, text_x + min_width, underline_y + 1, White);
   }
   gdispDrawString(text_x, text_y, min_str, font, White);
   text_x += min_width;
@@ -275,7 +317,7 @@ static void render(void) {
   draw_alarm_time();
 
   // Draw on/off toggle (right side, vertically centered in control area)
-  draw_toggle_switch(DISPLAY_WIDTH - 58, CONTROL_AREA_Y + 15, alarm_enabled, selected_field == ALARM_FIELD_ENABLED);
+  draw_toggle_switch(toggle_switch_x(), CONTROL_AREA_Y + 15, alarm_enabled, selected_field == ALARM_FIELD_ENABLED);
 
   gdispGFlush(gdispGetDisplay(0));
 }
@@ -335,25 +377,6 @@ static void adjust_selected(int8_t delta) {
   }
 }
 
-static void save_to_backup(void) {
-  uint32_t data = (ALARM_MAGIC << 16) | (alarm_hour << 8) | (alarm_minute << 1) | (alarm_enabled ? 1 : 0);
-  HAL_RTCEx_BKUPWrite(&hrtc, ALARM_BACKUP_REG, data);
-}
-
-static void load_from_backup(void) {
-  uint32_t data = HAL_RTCEx_BKUPRead(&hrtc, ALARM_BACKUP_REG);
-  uint16_t magic = (data >> 16) & 0xFFFF;
-  if (magic == ALARM_MAGIC) {
-    alarm_hour = (data >> 8) & 0xFF;
-    alarm_minute = (data >> 1) & 0x7F;
-    alarm_enabled = (data & 1) ? true : false;
-    // Validate ranges
-    if (alarm_hour > 23) alarm_hour = 7;
-    if (alarm_minute > 59) alarm_minute = 0;
-  }
-  // If magic doesn't match, keep defaults (7:00, disabled)
-}
-
 static void set_callbacks(alarm_callback_t on_10min_before, alarm_callback_t on_5min_before, alarm_callback_t on_alarm) {
   cb_10min_before = on_10min_before;
   cb_5min_before = on_5min_before;
@@ -407,13 +430,12 @@ static void check_alarm(void) {
 }
 
 static View* init(void) {
+  // alarm_hour/alarm_minute/alarm_enabled are not reset here - they're already
+  // populated from flash (via Disk's ALARM entry updater) by the time this
+  // runs, since Application.config() runs before Application.init().
   view.render = render;
-  alarm_hour = 7;
-  alarm_minute = 0;
-  alarm_enabled = false;
   selected_field = ALARM_FIELD_HOUR;
   anim_frame = 0;
-  load_from_backup();  // Load saved alarm settings
   return &view;
 }
 
@@ -429,7 +451,6 @@ const struct alarmview AlarmView = {
     .get_selected_field = get_selected_field,
     .next_field = next_field,
     .adjust_selected = adjust_selected,
-    .save = save_to_backup,
     .set_callbacks = set_callbacks,
     .check = check_alarm,
 };

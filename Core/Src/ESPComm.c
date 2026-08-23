@@ -40,16 +40,12 @@ static esp_time_t last_time = {0};
 static esp_weather_t last_weather = {0};
 static esp_stock_t last_stock = {0};
 static esp_status_t last_status = {0};
-static esp_balance_t last_balance = {0};
-static esp_calendar_t last_calendar = {0};
 
 // Callbacks
 static esp_time_callback_t time_callback = NULL;
 static esp_weather_callback_t weather_callback = NULL;
 static esp_stock_callback_t stock_callback = NULL;
 static esp_status_callback_t status_callback = NULL;
-static esp_balance_callback_t balance_callback = NULL;
-static esp_calendar_callback_t calendar_callback = NULL;
 static esp_error_callback_t error_callback = NULL;
 
 // Internal functions
@@ -60,8 +56,6 @@ static void esp_parse_time(const char* data);
 static void esp_parse_weather(const char* data);
 static void esp_parse_stock(const char* data);
 static void esp_parse_status(const char* data);
-static void esp_parse_balance(const char* data);
-static void esp_parse_calendar(const char* data);
 static void esp_process_dma_buffer(void);
 
 // Public API functions
@@ -192,10 +186,6 @@ static void esp_parse_response(const char* response) {
     esp_parse_stock(response + 6);
   } else if (strncmp(response, "STATUS:", 7) == 0) {
     esp_parse_status(response + 7);
-  } else if (strncmp(response, "BALANCE:", 8) == 0) {
-    esp_parse_balance(response + 8);
-  } else if (strncmp(response, "CALENDAR:", 9) == 0) {
-    esp_parse_calendar(response + 9);
   } else if (strncmp(response, "ERROR:", 6) == 0) {
     if (error_callback) {
       error_callback(response + 6);
@@ -288,15 +278,6 @@ static void esp_parse_stock(const char* data) {
   }
 }
 
-static esp_gsheet_status_t esp_parse_gsheet_status(const char* str) {
-  if (strncmp(str, "GSHEET_READY", 12) == 0) {
-    return GSHEET_READY;
-  } else if (strncmp(str, "GSHEET_AUTH_PENDING", 19) == 0) {
-    return GSHEET_AUTH_PENDING;
-  }
-  return GSHEET_NOT_INIT;
-}
-
 static void esp_parse_status(const char* data) {
   esp_status_t status = {0};
 
@@ -304,11 +285,10 @@ static void esp_parse_status(const char* data) {
     status.connected = true;
     status.connecting = false;
 
-    // Parse IP, RSSI, and GSheet status: "192.168.1.100,-50,GSHEET_READY"
+    // Parse IP and RSSI: "192.168.1.100,-50"
     char ip[16];
     int rssi;
-    char gsheet_str[24];
-    int parsed = sscanf(data + 10, "%15[^,],%d,%23s", ip, &rssi, gsheet_str);
+    int parsed = sscanf(data + 10, "%15[^,],%d", ip, &rssi);
     if (parsed >= 1) {
       strncpy(status.ip_address, ip, sizeof(status.ip_address) - 1);
       status.ip_address[sizeof(status.ip_address) - 1] = '\0';
@@ -316,37 +296,18 @@ static void esp_parse_status(const char* data) {
     if (parsed >= 2) {
       status.rssi = (int8_t)rssi;
     }
-    if (parsed >= 3) {
-      status.gsheet_status = esp_parse_gsheet_status(gsheet_str);
-    }
-    status.valid = true;
-  } else if (strncmp(data, "CONNECTING,", 11) == 0) {
-    status.connected = false;
-    status.connecting = true;
-    status.ip_address[0] = '\0';
-    status.rssi = 0;
-    status.gsheet_status = esp_parse_gsheet_status(data + 11);
     status.valid = true;
   } else if (strncmp(data, "CONNECTING", 10) == 0) {
     status.connected = false;
     status.connecting = true;
     status.ip_address[0] = '\0';
     status.rssi = 0;
-    status.gsheet_status = GSHEET_NOT_INIT;
-    status.valid = true;
-  } else if (strncmp(data, "DISCONNECTED,", 13) == 0) {
-    status.connected = false;
-    status.connecting = false;
-    status.ip_address[0] = '\0';
-    status.rssi = 0;
-    status.gsheet_status = esp_parse_gsheet_status(data + 13);
     status.valid = true;
   } else if (strncmp(data, "DISCONNECTED", 12) == 0) {
     status.connected = false;
     status.connecting = false;
     status.ip_address[0] = '\0';
     status.rssi = 0;
-    status.gsheet_status = GSHEET_NOT_INIT;
     status.valid = true;
   } else {
     status.valid = false;
@@ -356,127 +317,6 @@ static void esp_parse_status(const char* data) {
 
   if (status_callback && status.valid) {
     status_callback(&status);
-  }
-}
-
-static void esp_parse_balance(const char* data) {
-  esp_balance_t balance = {0};
-
-  int value;
-  if (sscanf(data, "%d", &value) == 1) {
-    balance.balance = value;
-    balance.valid = true;
-
-    last_balance = balance;
-
-    if (balance_callback) {
-      balance_callback(&balance);
-    }
-  } else {
-    last_balance.valid = false;
-  }
-}
-
-static void esp_parse_calendar(const char* data) {
-  esp_calendar_t calendar = {0};
-
-  // Supports two formats:
-  // New: "count,start|end|title;start|end|title;..." (two pipes per event)
-  // Old: "count,datetime|title;datetime|title;..." (one pipe per event)
-  // Also handles "0" or "NO_EVENTS" for empty calendar
-
-  const char* comma = strchr(data, ',');
-  if (!comma) {
-    // Either "0" or old "NO_EVENTS" format
-    if (strcmp(data, "NO_EVENTS") == 0 || strcmp(data, "0") == 0) {
-      calendar.event_count = 0;
-      calendar.valid = true;
-      last_calendar = calendar;
-      if (calendar_callback) {
-        calendar_callback(&calendar);
-      }
-      return;
-    }
-    // Invalid format
-    return;
-  }
-
-  // Parse events after the comma
-  const char* ptr = comma + 1;
-  while (calendar.event_count < ESP_CALENDAR_MAX_EVENTS && *ptr) {
-    esp_calendar_event_t* event = &calendar.events[calendar.event_count];
-
-    // Find first pipe separator
-    const char* pipe1 = strchr(ptr, '|');
-    if (!pipe1)
-      break;
-
-    // Find end of this event (semicolon or end of string)
-    const char* semi = strchr(ptr, ';');
-    const char* event_end = semi ? semi : ptr + strlen(ptr);
-
-    // Check if there's a second pipe before event_end (new format)
-    const char* pipe2 = strchr(pipe1 + 1, '|');
-    bool has_end_time = (pipe2 && pipe2 < event_end);
-
-    if (has_end_time) {
-      // New format: start|end|title
-      size_t start_len = pipe1 - ptr;
-      if (start_len >= sizeof(event->start)) {
-        start_len = sizeof(event->start) - 1;
-      }
-      strncpy(event->start, ptr, start_len);
-      event->start[start_len] = '\0';
-
-      size_t end_len = pipe2 - (pipe1 + 1);
-      if (end_len >= sizeof(event->end)) {
-        end_len = sizeof(event->end) - 1;
-      }
-      strncpy(event->end, pipe1 + 1, end_len);
-      event->end[end_len] = '\0';
-
-      size_t title_len = event_end - (pipe2 + 1);
-      if (title_len >= ESP_CALENDAR_MAX_TITLE_LEN) {
-        title_len = ESP_CALENDAR_MAX_TITLE_LEN - 1;
-      }
-      strncpy(event->title, pipe2 + 1, title_len);
-      event->title[title_len] = '\0';
-    } else {
-      // Old format: datetime|title (use datetime as both start and end)
-      size_t datetime_len = pipe1 - ptr;
-      if (datetime_len >= sizeof(event->start)) {
-        datetime_len = sizeof(event->start) - 1;
-      }
-      strncpy(event->start, ptr, datetime_len);
-      event->start[datetime_len] = '\0';
-
-      // Copy same time to end field
-      strncpy(event->end, event->start, sizeof(event->end) - 1);
-      event->end[sizeof(event->end) - 1] = '\0';
-
-      size_t title_len = event_end - (pipe1 + 1);
-      if (title_len >= ESP_CALENDAR_MAX_TITLE_LEN) {
-        title_len = ESP_CALENDAR_MAX_TITLE_LEN - 1;
-      }
-      strncpy(event->title, pipe1 + 1, title_len);
-      event->title[title_len] = '\0';
-    }
-
-    calendar.event_count++;
-
-    // Move to next event
-    if (semi) {
-      ptr = semi + 1;
-    } else {
-      break;
-    }
-  }
-
-  calendar.valid = true;
-  last_calendar = calendar;
-
-  if (calendar_callback) {
-    calendar_callback(&calendar);
   }
 }
 
@@ -504,42 +344,6 @@ static bool set_wifi(const char* ssid, const char* password) {
   }
   char cmd[ESP_TX_BUFFER_SIZE];
   snprintf(cmd, ESP_TX_BUFFER_SIZE, "WIFI:%s,%s\n", ssid, password);
-  return esp_queue_command(cmd);
-}
-
-static bool set_gcp_project(const char* project_id) {
-  if (!project_id) {
-    return false;
-  }
-  char cmd[ESP_TX_BUFFER_SIZE];
-  snprintf(cmd, ESP_TX_BUFFER_SIZE, "GCP_PROJECT:%s\n", project_id);
-  return esp_queue_command(cmd);
-}
-
-static bool set_gcp_email(const char* client_email) {
-  if (!client_email) {
-    return false;
-  }
-  char cmd[ESP_TX_BUFFER_SIZE];
-  snprintf(cmd, ESP_TX_BUFFER_SIZE, "GCP_EMAIL:%s\n", client_email);
-  return esp_queue_command(cmd);
-}
-
-static bool set_gcp_key(const char* private_key) {
-  if (!private_key) {
-    return false;
-  }
-  char cmd[ESP_TX_BUFFER_SIZE];
-  snprintf(cmd, ESP_TX_BUFFER_SIZE, "GCP_KEY:%s\n", private_key);
-  return esp_queue_command(cmd);
-}
-
-static bool set_calendar_url(const char* url) {
-  if (!url) {
-    return false;
-  }
-  char cmd[ESP_TX_BUFFER_SIZE];
-  snprintf(cmd, ESP_TX_BUFFER_SIZE, "SET_CALENDAR_URL:%s\n", url);
   return esp_queue_command(cmd);
 }
 
@@ -602,30 +406,6 @@ static bool request_status(esp_status_callback_t callback) {
   return esp_queue_command("STATUS\n");
 }
 
-static bool request_balance(esp_balance_callback_t callback) {
-  if (callback) {
-    balance_callback = callback;
-  } else {
-    return false;
-  }
-  return esp_queue_command("BALANCE\n");
-}
-
-static bool request_calendar(uint8_t max_events, esp_calendar_callback_t callback) {
-  if (callback) {
-    calendar_callback = callback;
-  } else {
-    return false;
-  }
-  if (max_events == 0) {
-    return esp_queue_command("CALENDAR\n");
-  } else {
-    char cmd[20];
-    snprintf(cmd, sizeof(cmd), "CALENDAR:%d\n", max_events);
-    return esp_queue_command(cmd);
-  }
-}
-
 static void set_error_callback(esp_error_callback_t callback) {
   error_callback = callback;
 }
@@ -671,18 +451,12 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef* huart) {
 const struct espcomm ESPComm = {
     .init = init,
     .set_wifi = set_wifi,
-    .set_gcp_project = set_gcp_project,
-    .set_gcp_email = set_gcp_email,
-    .set_gcp_key = set_gcp_key,
-    .set_calendar_url = set_calendar_url,
     .set_weather_api_key = set_weather_api_key,
     .set_weather_location = set_weather_location,
     .request_time = request_time,
     .request_weather = request_weather,
     .request_stock = request_stock,
     .request_status = request_status,
-    .request_balance = request_balance,
-    .request_calendar = request_calendar,
     .set_error_callback = set_error_callback,
     .uart_irq_handler = uart_irq_handler,
     .process = process,

@@ -15,12 +15,8 @@ struct statusview {
   void (*set_wifi_state)(boot_phase_state_t state);
   void (*set_time_state)(boot_phase_state_t state);
   void (*set_weather_state)(boot_phase_state_t state);
-  void (*set_balance_state)(boot_phase_state_t state);
-  void (*set_calendar_state)(boot_phase_state_t state);
   boot_phase_state_t (*get_time_state)(void);
   boot_phase_state_t (*get_weather_state)(void);
-  boot_phase_state_t (*get_balance_state)(void);
-  boot_phase_state_t (*get_calendar_state)(void);
   bool (*is_boot_complete)(void);
 };
 extern const struct statusview StatusView;

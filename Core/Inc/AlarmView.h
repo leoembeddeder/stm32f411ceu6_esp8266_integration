@@ -28,8 +28,6 @@ struct alarmview {
   alarm_field_t (*get_selected_field)(void);
   void (*next_field)(void);
   void (*adjust_selected)(int8_t delta);
-  // Persistence
-  void (*save)(void);
   // Alarm callbacks: 10 min before, 5 min before, and at alarm time
   void (*set_callbacks)(alarm_callback_t on_10min_before, alarm_callback_t on_5min_before, alarm_callback_t on_alarm);
   // Check current time against alarm - call from main loop

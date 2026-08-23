@@ -7,21 +7,13 @@ static View* flip_clock_view;
 static View* status_view;
 static View* alarm_view;
 static View* settings_view;
-static View* calendar_view;
-static View* bank_view;
 static bool boot_complete = false;
 struct DigitalEncoderValue old_encoder_value;
 
-// View cycling state (0 = flip clock, 1 = calendar, 2 = bank)
-static uint8_t active_view = 0;
 // AlarmView editing state
 static bool alarm_view_active = false;
 // SettingsView editing state
 static bool settings_view_active = false;
-#define CLOCK_DISPLAY_TIME 30000           // 30 seconds on clock
-#define CALENDAR_DISPLAY_TIME 10000        // 10 seconds on calendar
-#define BANK_DISPLAY_TIME 10000            // 10 seconds on bank
-#define CALENDAR_REFRESH_INTERVAL 3600000  // 1 hour
 extern TIM_HandleTypeDef htim1;
 extern TIM_HandleTypeDef htim2;
 extern TIM_HandleTypeDef htim3;
@@ -55,20 +47,12 @@ View* get_current_view(void) {
 // Configuration storage
 #define MAX_SSID_LEN 64
 #define MAX_PASSWORD_LEN 128
-#define MAX_PROJECT_ID_LEN 128
-#define MAX_EMAIL_LEN 256
-#define MAX_PRIVATE_KEY_LEN 2048
-#define MAX_CALENDAR_URL_LEN 256
 #define MAX_API_KEY_LEN 64
 #define MAX_CITY_LEN 64
 #define MAX_COUNTRY_LEN 8
 
 static char wifi_ssid[MAX_SSID_LEN];
 static char wifi_password[MAX_PASSWORD_LEN];
-static char project_id[MAX_PROJECT_ID_LEN];
-static char client_email[MAX_EMAIL_LEN];
-static char private_key[MAX_PRIVATE_KEY_LEN];
-static char calendar_url[MAX_CALENDAR_URL_LEN];
 static char openweather_api_key[MAX_API_KEY_LEN];
 static char weather_city[MAX_CITY_LEN];
 static char weather_country[MAX_COUNTRY_LEN];
@@ -95,54 +79,6 @@ void wifi_password_updater(u8 str[]) {
 }
 void wifi_password_printer(char* buffer, size_t buffer_size) {
   snprintf(buffer, buffer_size, "WIFI_PASSWORD=%s", wifi_password);
-}
-
-// PROJECT_ID
-bool project_id_validator(u8 str[]) {
-  return strlen((char*)str) > 0 && strlen((char*)str) < MAX_PROJECT_ID_LEN;
-}
-void project_id_updater(u8 str[]) {
-  strncpy(project_id, (char*)str, MAX_PROJECT_ID_LEN - 1);
-  project_id[MAX_PROJECT_ID_LEN - 1] = '\0';
-}
-void project_id_printer(char* buffer, size_t buffer_size) {
-  snprintf(buffer, buffer_size, "PROJECT_ID=%s", project_id);
-}
-
-// CLIENT_EMAIL
-bool client_email_validator(u8 str[]) {
-  return strlen((char*)str) > 0 && strlen((char*)str) < MAX_EMAIL_LEN;
-}
-void client_email_updater(u8 str[]) {
-  strncpy(client_email, (char*)str, MAX_EMAIL_LEN - 1);
-  client_email[MAX_EMAIL_LEN - 1] = '\0';
-}
-void client_email_printer(char* buffer, size_t buffer_size) {
-  snprintf(buffer, buffer_size, "CLIENT_EMAIL=%s", client_email);
-}
-
-// PRIVATE_KEY
-bool private_key_validator(u8 str[]) {
-  return strlen((char*)str) > 0 && strlen((char*)str) < MAX_PRIVATE_KEY_LEN;
-}
-void private_key_updater(u8 str[]) {
-  strncpy(private_key, (char*)str, MAX_PRIVATE_KEY_LEN - 1);
-  private_key[MAX_PRIVATE_KEY_LEN - 1] = '\0';
-}
-void private_key_printer(char* buffer, size_t buffer_size) {
-  snprintf(buffer, buffer_size, "PRIVATE_KEY=%s", private_key);
-}
-
-// CALENDAR_URL
-bool calendar_url_validator(u8 str[]) {
-  return strlen((char*)str) < MAX_CALENDAR_URL_LEN;
-}
-void calendar_url_updater(u8 str[]) {
-  strncpy(calendar_url, (char*)str, MAX_CALENDAR_URL_LEN - 1);
-  calendar_url[MAX_CALENDAR_URL_LEN - 1] = '\0';
-}
-void calendar_url_printer(char* buffer, size_t buffer_size) {
-  snprintf(buffer, buffer_size, "CALENDAR_URL=%s", calendar_url);
 }
 
 // OPENWEATHER_API_KEY
@@ -181,25 +117,62 @@ void weather_country_printer(char* buffer, size_t buffer_size) {
   snprintf(buffer, buffer_size, "WEATHER_COUNTRY=%s", weather_country);
 }
 
+// ALARM: hour(0-23),minute(0-59),enabled(0/1) - bridges to AlarmView's own state
+bool alarm_validator(u8 str[]) {
+  int hour, minute, enabled;
+  if (sscanf((char*)str, "%d,%d,%d", &hour, &minute, &enabled) != 3) return false;
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && (enabled == 0 || enabled == 1);
+}
+void alarm_updater(u8 str[]) {
+  int hour, minute, enabled;
+  if (sscanf((char*)str, "%d,%d,%d", &hour, &minute, &enabled) == 3) {
+    AlarmView.set_alarm_hour((uint8_t)hour);
+    AlarmView.set_alarm_minute((uint8_t)minute);
+    AlarmView.set_enabled(enabled != 0);
+  }
+}
+void alarm_printer(char* buffer, size_t buffer_size) {
+  snprintf(buffer, buffer_size, "ALARM=%d,%d,%d", AlarmView.get_alarm_hour(), AlarmView.get_alarm_minute(),
+           AlarmView.is_enabled() ? 1 : 0);
+}
+
+// APP_SETTINGS: led_brightness(0-255),lcd_brightness(0-255),alarm_pattern(0-8),volume(0-30)
+// bridges to SettingsView's own state
+bool app_settings_validator(u8 str[]) {
+  int led, lcd, pattern, vol;
+  if (sscanf((char*)str, "%d,%d,%d,%d", &led, &lcd, &pattern, &vol) != 4) return false;
+  return led >= 0 && led <= 255 && lcd >= 0 && lcd <= 255 && pattern >= 0 && pattern < ALARM_PATTERN_COUNT &&
+         vol >= 0 && vol <= DFPLAYER_MAX_VOLUME;
+}
+void app_settings_updater(u8 str[]) {
+  int led, lcd, pattern, vol;
+  if (sscanf((char*)str, "%d,%d,%d,%d", &led, &lcd, &pattern, &vol) == 4) {
+    SettingsView.set_brightness((uint8_t)led);
+    SettingsView.set_lcd_brightness((uint8_t)lcd);
+    SettingsView.set_alarm_pattern((neopixel_alarm_pattern_t)pattern);
+    SettingsView.set_volume((uint8_t)vol);
+  }
+}
+void app_settings_printer(char* buffer, size_t buffer_size) {
+  snprintf(buffer, buffer_size, "APP_SETTINGS=%d,%d,%d,%d", SettingsView.get_brightness(),
+           SettingsView.get_lcd_brightness(), SettingsView.get_alarm_pattern(), SettingsView.get_volume());
+}
+
 static void config() {
   Disk.register_entry("WIFI_SSID", "", "#WiFi network name", &wifi_ssid_validator, &wifi_ssid_updater,
                       &wifi_ssid_printer);
   Disk.register_entry("WIFI_PASSWORD", "", "#WiFi password", &wifi_password_validator, &wifi_password_updater,
                       &wifi_password_printer);
-  Disk.register_entry("PROJECT_ID", "", "#GCP project ID", &project_id_validator, &project_id_updater,
-                      &project_id_printer);
-  Disk.register_entry("CLIENT_EMAIL", "", "#Service account email", &client_email_validator, &client_email_updater,
-                      &client_email_printer);
-  Disk.register_entry("PRIVATE_KEY", "", "#Service account private key", &private_key_validator, &private_key_updater,
-                      &private_key_printer);
-  Disk.register_entry("CALENDAR_URL", "", "#Google Calendar iCal URL", &calendar_url_validator, &calendar_url_updater,
-                      &calendar_url_printer);
   Disk.register_entry("OPENWEATHER_API_KEY", "", "#OpenWeather API key", &openweather_api_key_validator,
                       &openweather_api_key_updater, &openweather_api_key_printer);
   Disk.register_entry("WEATHER_CITY", "", "#Weather city name", &weather_city_validator, &weather_city_updater,
                       &weather_city_printer);
   Disk.register_entry("WEATHER_COUNTRY", "", "#Weather country code", &weather_country_validator,
                       &weather_country_updater, &weather_country_printer);
+  Disk.register_entry("ALARM", "7,0,0", "#Alarm hour(0-23),minute(0-59),enabled(0/1)", &alarm_validator,
+                      &alarm_updater, &alarm_printer);
+  Disk.register_entry("APP_SETTINGS", "200,182,0,28", "#LED bright,LCD bright,pattern(0-8),volume(0-30)",
+                      &app_settings_validator, &app_settings_updater, &app_settings_printer);
   Disk.init();
 }
 
@@ -209,8 +182,6 @@ static bool ESP_READY = false;
 // since it needs to be able to pass it's own callback as well
 static void on_esp_time_received(esp_time_t* time);
 static void on_esp_weather_received(esp_weather_t* weather);
-static void on_esp_balance_received(esp_balance_t* balance);
-static void on_esp_calendar_received(esp_calendar_t* cal);
 static void on_esp_status_received(esp_status_t* status);
 static void request_weather_and_time_cb(void);
 static void on_esp_error(const char* error);
@@ -228,40 +199,6 @@ static void retry_weather_cb(void) {
   app_log_debug("Retrying weather request...");
   ESPComm.request_weather(on_esp_weather_received);
 }
-static void retry_balance_cb(void) {
-  app_log_debug("Retrying balance request...");
-  ESPComm.request_balance(on_esp_balance_received);
-}
-static void retry_calendar_cb(void) {
-  app_log_debug("Requesting calendar...");
-  ESPComm.request_calendar(4, on_esp_calendar_received);
-}
-static void cycle_view_cb(void) {
-  // Find next enabled view
-  for (int i = 0; i < 3; i++) {
-    uint8_t next = (active_view + 1 + i) % 3;
-    if (SettingsView.is_view_enabled(next)) {
-      active_view = next;
-      break;
-    }
-  }
-  // Schedule next switch based on which view we landed on
-  if (active_view == 0) {
-    Timer.in(CLOCK_DISPLAY_TIME, cycle_view_cb);
-  } else if (active_view == 1) {
-    Timer.in(CALENDAR_DISPLAY_TIME, cycle_view_cb);
-  } else {
-    Timer.in(BANK_DISPLAY_TIME, cycle_view_cb);
-  }
-}
-static void refresh_calendar_cb(void) {
-  app_log_debug("Refreshing calendar...");
-  ESPComm.request_calendar(4, on_esp_calendar_received);
-}
-static void refresh_balance_cb(void) {
-  app_log_debug("Refreshing balance...");
-  ESPComm.request_balance(on_esp_balance_received);
-}
 static void request_weather_and_time_cb(void) {
   // Request time first, then weather callback will be triggered after time
   ESPComm.request_time(on_esp_time_received);
@@ -270,20 +207,13 @@ static void request_weather_and_time_cb(void) {
 // Re-send all configuration to ESP8266 (called after ESP reset)
 static void send_esp_config(void) {
   app_log_debug("Re-sending ESP configuration...");
+  // No delays between these: ESPComm queues commands and drains them one at a
+  // time via the UART DMA-complete callback, so order is preserved without
+  // blocking. This can run from the Timer-ISR retry path (on_esp_error), where
+  // HAL_Delay would deadlock waiting on a SysTick that can't preempt it.
   ESPComm.set_wifi(wifi_ssid, wifi_password);
-  HAL_Delay(100);
-  ESPComm.set_gcp_project(project_id);
-  HAL_Delay(100);
-  ESPComm.set_gcp_email(client_email);
-  HAL_Delay(100);
-  ESPComm.set_gcp_key(private_key);
-  HAL_Delay(100);
-  ESPComm.set_calendar_url(calendar_url);
-  HAL_Delay(100);
   ESPComm.set_weather_api_key(openweather_api_key);
-  HAL_Delay(100);
   ESPComm.set_weather_location(weather_city, weather_country);
-  HAL_Delay(100);
   ESPComm.request_status(on_esp_status_received);
 }
 static void send_esp_config_cb(void) {
@@ -301,8 +231,6 @@ static void on_esp_error(const char* error) {
     StatusView.set_wifi_state(BOOT_PHASE_IN_PROGRESS);
     StatusView.set_time_state(BOOT_PHASE_PENDING);
     StatusView.set_weather_state(BOOT_PHASE_PENDING);
-    StatusView.set_balance_state(BOOT_PHASE_PENDING);
-    StatusView.set_calendar_state(BOOT_PHASE_PENDING);
     // Small delay before sending config
     Timer.in(500, send_esp_config_cb);
     return;
@@ -314,10 +242,6 @@ static void on_esp_error(const char* error) {
   } else if (strstr(error, "WEATHER") != NULL || (strstr(error, "JSON_PARSE") != NULL && !boot_complete)) {
     // JSON_PARSE during boot is likely weather-related
     Timer.in(ESP_RETRY_DELAY, retry_weather_cb);
-  } else if (strstr(error, "BALANCE") != NULL || strstr(error, "GSHEET") != NULL) {
-    Timer.in(ESP_RETRY_DELAY, retry_balance_cb);
-  } else if (strstr(error, "CALENDAR") != NULL) {
-    Timer.in(ESP_RETRY_DELAY, retry_calendar_cb);
   } else if (strstr(error, "HTTP_") != NULL) {
     // Generic HTTP error - retry the current boot phase
     if (!boot_complete) {
@@ -325,16 +249,12 @@ static void on_esp_error(const char* error) {
         Timer.in(ESP_RETRY_DELAY, retry_time_cb);
       } else if (StatusView.get_weather_state() == BOOT_PHASE_IN_PROGRESS) {
         Timer.in(ESP_RETRY_DELAY, retry_weather_cb);
-      } else if (StatusView.get_balance_state() == BOOT_PHASE_IN_PROGRESS) {
-        Timer.in(ESP_RETRY_DELAY, retry_balance_cb);
-      } else if (StatusView.get_calendar_state() == BOOT_PHASE_IN_PROGRESS) {
-        Timer.in(ESP_RETRY_DELAY, retry_calendar_cb);
       }
     }
   }
 }
 static void on_esp_status_received(esp_status_t* status) {
-  if (!status->valid || !status->connected || status->gsheet_status != GSHEET_READY) {
+  if (!status->valid || !status->connected) {
     Timer.in(5000, on_esp_status_received_cb);
   } else {
     ESP_READY = true;
@@ -344,45 +264,8 @@ static void on_esp_status_received(esp_status_t* status) {
     // Request time first, then weather (to match boot status display order)
     ESPComm.request_time(on_esp_time_received);
   }
-  app_log_debug("ESP status: valid=%d connected=%d connecting=%d rssi=%d gsheet=%d ip=%s", status->valid,
-                status->connected, status->connecting, status->rssi, status->gsheet_status, status->ip_address);
-}
-static void on_esp_balance_received(esp_balance_t* balance) {
-  if (balance->valid) {
-    app_log_debug("Balance: %ld", (long)balance->balance);
-    BankView.set_balance(balance->balance);
-  } else {
-    app_log_error("Unable to fetch balance!");
-  }
-  // Balance phase complete, start calendar phase after short delay
-  if (!boot_complete) {
-    StatusView.set_balance_state(BOOT_PHASE_COMPLETE);
-    StatusView.set_calendar_state(BOOT_PHASE_IN_PROGRESS);
-    Timer.in(100, retry_calendar_cb);
-  }
-}
-static void on_esp_calendar_received(esp_calendar_t* cal) {
-  if (cal->valid) {
-    app_log_debug("Received %d calendar events", cal->event_count);
-    // Update CalendarView with the events
-    CalendarView.set_events((calendar_event_t*)cal->events, cal->event_count);
-  } else {
-    app_log_error("Unable to fetch calendar!");
-  }
-  // Calendar phase complete, boot is done
-  if (!boot_complete) {
-    StatusView.set_calendar_state(BOOT_PHASE_COMPLETE);
-    boot_complete = true;
-    app_log_debug("Boot complete, switching to flip clock view");
-    // Start periodic weather/time refresh (10 minutes)
-    Timer.every(600000, request_weather_and_time_cb);
-    // Start periodic balance refresh (10 minutes 30 seconds for spacing)
-    Timer.every(600000 + 30000, refresh_balance_cb);
-    // Start view cycling (clock shows first for 30 seconds, uses self-rescheduling for variable intervals)
-    Timer.in(CLOCK_DISPLAY_TIME, cycle_view_cb);
-    // Start calendar refresh (1 hour)
-    Timer.every(CALENDAR_REFRESH_INTERVAL, refresh_calendar_cb);
-  }
+  app_log_debug("ESP status: valid=%d connected=%d connecting=%d rssi=%d ip=%s", status->valid,
+                status->connected, status->connecting, status->rssi, status->ip_address);
 }
 
 static void on_esp_time_received(esp_time_t* time) {
@@ -458,11 +341,13 @@ static void on_esp_weather_received(esp_weather_t* weather) {
                   weather->humidity, weather->precip_chance);
     // Update FlipClockView with weather data
     FlipClockView.set_weather(weather->temp_f, weather->condition, weather->precip_chance);
-    // Weather received, mark complete and start balance phase
+    // Weather phase complete, boot is done
     if (!boot_complete) {
       StatusView.set_weather_state(BOOT_PHASE_COMPLETE);
-      StatusView.set_balance_state(BOOT_PHASE_IN_PROGRESS);
-      ESPComm.request_balance(on_esp_balance_received);
+      boot_complete = true;
+      app_log_debug("Boot complete, switching to flip clock view");
+      // Start periodic weather/time refresh (10 minutes)
+      Timer.every(600000, request_weather_and_time_cb);
     }
   } else {
     app_log_error("Unable to fetch weather!");
@@ -503,11 +388,42 @@ static void on_alarm_5min_before(void) {
 }
 
 static void on_alarm_triggered(void) {
-  NeoPixel.effectAlternating(255, 0, 0,  // Color 1: Red
-                             0, 0, 255,  // Color 2: Blue
-                             255,        // Full brightness
-                             150         // Fast alternation
-  );
+  // Effect brightness stays full — the configured settings brightness is a
+  // master dimmer applied on top by NeoPixel.setBrightness().
+  switch (SettingsView.get_alarm_pattern()) {
+    case ALARM_PATTERN_STROBE:
+      NeoPixel.effectStrobe(255, 255, 255, 255, 100);
+      break;
+    case ALARM_PATTERN_BREATHE:
+      NeoPixel.effectBreathe(255, 0, 0, 255, 1000);
+      break;
+    case ALARM_PATTERN_RAINBOW:
+      NeoPixel.effectRainbow(255, 50);
+      break;
+    case ALARM_PATTERN_SOLID:
+      NeoPixel.effectSolid(255, 0, 0, 255);
+      break;
+    case ALARM_PATTERN_BLINK:
+      NeoPixel.effectBlink(255, 0, 0, 255, 300);
+      break;
+    case ALARM_PATTERN_CHASE:
+      NeoPixel.effectChase(255, 0, 0, 255, 80);
+      break;
+    case ALARM_PATTERN_FLASH_FADE:
+      NeoPixel.effectFlashFade(255, 255, 255, 255, 500);
+      break;
+    case ALARM_PATTERN_WIPE:
+      NeoPixel.effectWipe(255, 0, 0, 255, 800);
+      break;
+    case ALARM_PATTERN_POLICE:
+    default:
+      NeoPixel.effectAlternating(255, 0, 0,  // Color 1: Red
+                                 0, 0, 255,  // Color 2: Blue
+                                 255,        // Full brightness
+                                 150         // Fast alternation
+      );
+      break;
+  }
   DFPlayerMini.playFromMP3Folder(2002);
   Timer.in(10000, NeoPixel.stopEffect);
 }
@@ -521,6 +437,9 @@ static void on_alarm_triggered(void) {
 #define DFPLAYER_BUSY_PIN GPIO_PIN_10
 static void init() {
   app_log_debug("Application init");
+  // Load persisted brightness/pattern/volume before anything below applies them
+  settings_view = SettingsView.init();
+
   // backlight PWM
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
   HAL_TIM_Base_Start_IT(&htim3);
@@ -536,7 +455,7 @@ static void init() {
   HAL_Delay(2000);
 
   // Configure player
-  DFPlayerMini.setVolume(28);
+  DFPlayerMini.setVolume(SettingsView.get_volume());
   DFPlayerMini.setEQ(DFPLAYER_EQ_NORMAL);
 
   gfxInit();
@@ -546,9 +465,6 @@ static void init() {
   status_view = StatusView.init();
   alarm_view = AlarmView.init();
   AlarmView.set_callbacks(on_alarm_10min_before, on_alarm_5min_before, on_alarm_triggered);
-  settings_view = SettingsView.init();
-  calendar_view = CalendarView.init();
-  bank_view = BankView.init();
 
   Timer.init();
   DigitalEncoder.init(0x10);
@@ -562,14 +478,6 @@ static void init() {
   ESPComm.set_error_callback(on_esp_error);
   ESPComm.set_wifi(wifi_ssid, wifi_password);
   HAL_Delay(100);
-  ESPComm.set_gcp_project(project_id);
-  HAL_Delay(100);
-  ESPComm.set_gcp_email(client_email);
-  HAL_Delay(100);
-  ESPComm.set_gcp_key(private_key);
-  HAL_Delay(100);
-  ESPComm.set_calendar_url(calendar_url);
-  HAL_Delay(100);
   ESPComm.set_weather_api_key(openweather_api_key);
   HAL_Delay(100);
   ESPComm.set_weather_location(weather_city, weather_country);
@@ -579,7 +487,7 @@ static void init() {
   HAL_Delay(100);
 
   NeoPixel.init(&htim2, TIM_CHANNEL_1, 17);
-  NeoPixel.setBrightness(200);
+  NeoPixel.setBrightness(SettingsView.get_brightness());
   //  DFPlayerMini.init();
   //  DFPlayerMini.volumeAdjustSet(30);
 
@@ -589,21 +497,15 @@ static void init() {
   VIEW_COUNT = MAX_VIEWS;
 }
 
-// TODO: a "settings" screen to control volume and brightness, persist in
-// eeprom, maybe alarm time?
 static void run(void) {
-  // Show status view during boot, alarm view if active, or cycle between flip clock, calendar, and bank
+  // Show status view during boot, alarm/settings view if active, or flip clock otherwise
   if (boot_complete) {
     if (alarm_view_active) {
       alarm_view->render();
     } else if (settings_view_active) {
       settings_view->render();
-    } else if (active_view == 0) {
-      flip_clock_view->render();
-    } else if (active_view == 1) {
-      calendar_view->render();
     } else {
-      bank_view->render();
+      flip_clock_view->render();
     }
   } else {
     status_view->render();
@@ -643,18 +545,20 @@ static void run(void) {
       app_log_debug("rotary encoder button");
       if (alarm_view_active) {
         if (AlarmView.get_selected_field() == ALARM_FIELD_ENABLED) {
-          AlarmView.save();
+          Disk.save_now();
           alarm_view_active = false;
           AlarmView.set_selected_field(ALARM_FIELD_HOUR);
         } else {
           AlarmView.next_field();
         }
       } else if (settings_view_active) {
-        if (SettingsView.get_selected_field() == SETTINGS_FIELD_BANK) {
+        if (SettingsView.get_selected_field() == SETTINGS_FIELD_VOLUME) {
           // Last field — save and exit
-          SettingsView.save();
+          Disk.save_now();
           settings_view_active = false;
-          SettingsView.set_selected_field(SETTINGS_FIELD_CLOCK);
+          SettingsView.set_selected_field(SETTINGS_FIELD_LED_BRIGHTNESS);
+          // Stop any in-flight preview effect from leaking past the settings screen
+          NeoPixel.stopEffect();
         } else {
           SettingsView.next_field();
         }
@@ -670,17 +574,6 @@ static void run(void) {
   ESPComm.process();
   Disk.process();
   NeoPixel.updateEffect();
-  // if (ESP_READY && (!ESP_BALANCE_RECEIVED || !ESP_CALENDAR_RECEIVED)) {
-  //   if (!ESP_BALANCE_REQUESTED && !ESP_BALANCE_RECEIVED) {
-  //     app_log_debug("Requesting balance");
-  //     ESPComm.request_balance(on_esp_balance_received);
-  //     ESP_BALANCE_REQUESTED = true;
-  //   } else if (ESP_BALANCE_RECEIVED && !ESP_CALENDAR_REQUESTED && !ESP_CALENDAR_RECEIVED) {
-  //     app_log_debug("Requesting calendar");
-  //     ESPComm.request_calendar(10, on_esp_calendar_received);
-  //     ESP_CALENDAR_REQUESTED = true;
-  //   }
-  // }
 }
 void _Error_Handler(char* file, int line) {
   /* USER CODE BEGIN Error_Handler_Debug */

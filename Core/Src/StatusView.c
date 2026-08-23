@@ -12,8 +12,6 @@ static View view;
 static boot_phase_state_t wifi_state = BOOT_PHASE_PENDING;
 static boot_phase_state_t time_state = BOOT_PHASE_PENDING;
 static boot_phase_state_t weather_state = BOOT_PHASE_PENDING;
-static boot_phase_state_t balance_state = BOOT_PHASE_PENDING;
-static boot_phase_state_t calendar_state = BOOT_PHASE_PENDING;
 
 // Animation frame counter for spinner
 static int anim_frame = 0;
@@ -140,12 +138,6 @@ static void render(void) {
   item_y += item_spacing;
 
   draw_status_item(item_y, "Weather", weather_state);
-  item_y += item_spacing;
-
-  draw_status_item(item_y, "Balance", balance_state);
-  item_y += item_spacing;
-
-  draw_status_item(item_y, "Calendar", calendar_state);
 
   gdispGFlush(gdispGetDisplay(0));
 }
@@ -162,25 +154,13 @@ static void set_weather_state(boot_phase_state_t state) {
   weather_state = state;
 }
 
-static void set_balance_state(boot_phase_state_t state) {
-  balance_state = state;
-}
-
-static void set_calendar_state(boot_phase_state_t state) {
-  calendar_state = state;
-}
-
 static boot_phase_state_t get_time_state(void) { return time_state; }
 static boot_phase_state_t get_weather_state(void) { return weather_state; }
-static boot_phase_state_t get_balance_state(void) { return balance_state; }
-static boot_phase_state_t get_calendar_state(void) { return calendar_state; }
 
 static bool is_boot_complete(void) {
   return wifi_state == BOOT_PHASE_COMPLETE &&
          time_state == BOOT_PHASE_COMPLETE &&
-         weather_state == BOOT_PHASE_COMPLETE &&
-         balance_state == BOOT_PHASE_COMPLETE &&
-         calendar_state == BOOT_PHASE_COMPLETE;
+         weather_state == BOOT_PHASE_COMPLETE;
 }
 
 static View* init(void) {
@@ -189,8 +169,6 @@ static View* init(void) {
   wifi_state = BOOT_PHASE_PENDING;
   time_state = BOOT_PHASE_PENDING;
   weather_state = BOOT_PHASE_PENDING;
-  balance_state = BOOT_PHASE_PENDING;
-  calendar_state = BOOT_PHASE_PENDING;
   return &view;
 }
 
@@ -199,11 +177,7 @@ const struct statusview StatusView = {
     .set_wifi_state = set_wifi_state,
     .set_time_state = set_time_state,
     .set_weather_state = set_weather_state,
-    .set_balance_state = set_balance_state,
-    .set_calendar_state = set_calendar_state,
     .get_time_state = get_time_state,
     .get_weather_state = get_weather_state,
-    .get_balance_state = get_balance_state,
-    .get_calendar_state = get_calendar_state,
     .is_boot_complete = is_boot_complete,
 };

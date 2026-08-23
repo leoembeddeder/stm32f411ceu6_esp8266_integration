@@ -7,14 +7,12 @@
 #endif
 
 #include "AlarmView.h"
-#include "SettingsView.h"
-#include "BankView.h"
-#include "CalendarView.h"
 #include "ClockView.h"
 #include "DFPlayerMini.h"
 #include "DigitalEncoder.h"
 #include "FlipClockView.h"
 #include "NeoPixel.h"
+#include "SettingsView.h"
 #include "StatusView.h"
 #include "gfx.h"
 
@@ -34,7 +32,3 @@ extern const struct application Application;
 // Config value getters (values loaded from CONFIG.TXT on boot)
 const char* get_wifi_ssid(void);
 const char* get_wifi_password(void);
-const char* get_project_id(void);
-const char* get_client_email(void);
-const char* get_private_key(void);
-const char* get_calendar_url(void);
