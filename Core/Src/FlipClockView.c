@@ -220,7 +220,6 @@ static void draw_date(void) {
 
   // Right side: MONTH/DATE label centered over the digits
   // First calculate the width of the number display
-  int num_start_x = 85;  // Starting x for month digits
   int month_width = (month >= 10) ? (MED_DIGIT_WIDTH * 2 + MED_DIGIT_SPACING) : MED_DIGIT_WIDTH;
   int slash_width = 10;
   int date_width = (date >= 10) ? (MED_DIGIT_WIDTH * 2 + MED_DIGIT_SPACING) : MED_DIGIT_WIDTH;
@@ -228,6 +227,9 @@ static void draw_date(void) {
 
   // Draw combined label centered over the numbers
   int label_width = gdispGetStringWidth("MONTH / DATE", label_font);
+  int group_width = total_num_width > label_width ? total_num_width : label_width;
+  int group_x = gdispGetWidth() - 4 - group_width;
+  int num_start_x = group_x + (group_width - total_num_width) / 2;
   int label_x = num_start_x + (total_num_width - label_width) / 2;
   gdispDrawString(label_x, DATE_LABEL_Y, "MONTH / DATE", label_font, White);
 
@@ -242,7 +244,7 @@ static void draw_date(void) {
 
   // Slash
   draw_slash(month_x, DATE_Y, MED_DIGIT_HEIGHT);
-  int date_x = month_x + 10;
+  int date_x = month_x + slash_width;
 
   // Draw date digits
   if (date >= 10) {

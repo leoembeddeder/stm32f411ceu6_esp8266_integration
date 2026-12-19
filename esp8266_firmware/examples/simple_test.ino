@@ -43,16 +43,14 @@ void processCommand(String cmd) {
   }
   else if (cmd == "WEATHER") {
     // Send fake weather data
-    // Format: temp_f, temp_c, condition, humidity
-    Serial.println("WEATHER:72,-22,Sunny,45");
+    // Format: temp_f, temp_c, condition, humidity, precip_chance
+    Serial.println("WEATHER:71,22,Clear,45,10");
   }
-  else if (cmd.startsWith("STOCK:")) {
-    String symbol = cmd.substring(6);
-    symbol.trim();
-    // Send fake stock data
-    Serial.print("STOCK:");
-    Serial.print(symbol);
-    Serial.println(":185.23");
+  else if (cmd == "STATUS") {
+    Serial.println("STATUS:CONNECTED,192.0.2.1,-55");
+  }
+  else if (cmd.startsWith("WIFI:") || cmd.startsWith("SET_WEATHER_")) {
+    Serial.println("OK");
   }
   else if (cmd.length() > 0) {
     Serial.println("ERROR:UNKNOWN_COMMAND");

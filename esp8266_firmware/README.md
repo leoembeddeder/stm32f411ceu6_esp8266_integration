@@ -1,6 +1,6 @@
 # ESP8266 Firmware for STM32 Communication
 
-This Arduino sketch runs on the ESP8266 and provides NTP time, weather, and stock data to your STM32 via UART.
+This Arduino sketch runs on the ESP8266 and provides UTC time and weather forecasts to your STM32 via UART.
 
 ## Quick Start
 
@@ -31,36 +31,9 @@ Go to **Tools → Manage Libraries** and install:
 
 ### 4. Configure the Sketch
 
-Open `esp8266_firmware.ino` and edit:
+The STM32 sends WiFi credentials, the OpenWeatherMap API key, city and country over UART during setup. Configure these values on the STM32.
 
-```cpp
-// WiFi credentials
-const char* WIFI_SSID = "YourWiFiName";
-const char* WIFI_PASSWORD = "YourWiFiPassword";
-
-// Weather API key (OpenWeatherMap - free)
-const char* WEATHER_API_KEY = "your_key_here";
-const char* WEATHER_CITY = "San Francisco";
-
-// Stock API key (Alpha Vantage - free, 25 calls/day)
-const char* STOCK_API_KEY = "your_key_here";
-
-// Timezone offset in seconds (PST = -8 hours)
-const long UTC_OFFSET_SEC = -8 * 3600;
-```
-
-### 5. Get Free API Keys
-
-**Weather (OpenWeatherMap):**
-1. Go to: https://openweathermap.org/api
-2. Sign up for free account
-3. Get your API key (free tier: 1000 calls/day)
-
-**Stocks (Alpha Vantage):**
-1. Go to: https://www.alphavantage.co/support/#api-key
-2. Get your free API key (25 calls/day)
-
-### 6. Upload to ESP8266
+### 5. Upload to ESP8266
 
 1. Connect ESP8266 via USB
 2. In Arduino IDE:
@@ -69,16 +42,15 @@ const long UTC_OFFSET_SEC = -8 * 3600;
    - **Tools → Upload Speed** → 115200
 3. Click **Upload** (→ button)
 
-### 7. Test with Serial Monitor
+### 6. Test with Serial Monitor
 
 1. Open **Tools → Serial Monitor**
 2. Set baud rate to **115200**
 3. Type commands:
    - `TIME` → Should return: `TIME:2026-01-08T12:34:56Z`
-   - `WEATHER` → Should return: `WEATHER:72,-22,Sunny,45`
-   - `STOCK:AAPL` → Should return: `STOCK:AAPL:185.23`
+   - `WEATHER` → Should return: `WEATHER:71,22,Clear,45,10`
 
-### 8. Connect to STM32
+### 7. Connect to STM32
 
 **Wiring:**
 ```
@@ -101,14 +73,12 @@ GND         --- GND
 ```
 TIME\n          - Request current time from NTP
 WEATHER\n       - Request weather data
-STOCK:AAPL\n    - Request stock price for symbol AAPL
 ```
 
 ### Responses (ESP8266 → STM32)
 ```
 TIME:2026-01-08T12:34:56Z\n
-WEATHER:72,-22,Sunny,45\n         (temp_f, temp_c, condition, humidity)
-STOCK:AAPL:185.23\n
+WEATHER:71,22,Clear,45,10\n         (temp_f, temp_c, condition, humidity, precip_chance)
 ERROR:message\n
 ```
 
@@ -119,7 +89,6 @@ ERROR:message\n
 ```cpp
 // In the sketch:
 const unsigned long WEATHER_CACHE_TIME = 900000;  // 15 minutes (in ms)
-const unsigned long STOCK_CACHE_TIME = 60000;     // 1 minute
 ```
 
 ### Add More Cities
@@ -172,10 +141,6 @@ void processCommand(String cmd) {
 - Check baud rate matches (115200)
 - Use Serial Monitor to test ESP independently
 
-### Stock Data Not Working
-- Alpha Vantage free tier: 25 requests/day, 5 per minute
-- Try again later or use a different API
-
 ### Weather Data Incorrect
 - Check timezone offset: `UTC_OFFSET_SEC`
 - OpenWeatherMap uses UTC by default
@@ -187,19 +152,11 @@ void processCommand(String cmd) {
 - **OpenMeteo** - Free, no API key needed
 - **WeatherStack** - 1000 calls/month free
 
-### Stock Alternatives:
-- **Finnhub** - 60 calls/minute free
-- **IEX Cloud** - 50k calls/month free
-- **Yahoo Finance** (unofficial, no key needed)
-
-To switch APIs, modify the `handleWeatherRequest()` or `handleStockRequest()` functions.
-
 ## Performance
 
 - **Boot time:** ~2-3 seconds
 - **NTP update:** ~200ms
 - **Weather API:** ~500-1000ms
-- **Stock API:** ~500-1000ms
 - **Idle power:** ~70mA
 - **Active WiFi:** ~150-300mA peak
 

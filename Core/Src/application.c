@@ -176,93 +176,66 @@ static void config() {
   Disk.init();
 }
 
-static bool ESP_READY = false;
-// this is kinda awkward, but basically you need to wrap the callbacks for all the async
-// functions so they can be properly invoked by the timer lib
-// since it needs to be able to pass it's own callback as well
 static void on_esp_time_received(esp_time_t* time);
 static void on_esp_weather_received(esp_weather_t* weather);
 static void on_esp_status_received(esp_status_t* status);
-static void request_weather_and_time_cb(void);
-static void on_esp_error(const char* error);
+// Keep one outstanding request. A missing UART response retries the same phase.
+static void (*next_esp_request)(void);
+static uint32_t esp_scheduled_at;
+static uint32_t esp_delay;
 
-// Retry delay in milliseconds
-#define ESP_RETRY_DELAY 3000
-static void on_esp_status_received_cb(void) {
+static void schedule_esp_request(uint32_t delay, void (*request)(void)) {
+  next_esp_request = request;
+  esp_scheduled_at = HAL_GetTick();
+  esp_delay = delay;
+}
+
+static void request_status(void) {
   ESPComm.request_status(on_esp_status_received);
 }
-static void retry_time_cb(void) {
-  app_log_debug("Retrying time request...");
-  ESPComm.request_time(on_esp_time_received);
-}
-static void retry_weather_cb(void) {
-  app_log_debug("Retrying weather request...");
-  ESPComm.request_weather(on_esp_weather_received);
-}
-static void request_weather_and_time_cb(void) {
-  // Request time first, then weather callback will be triggered after time
+
+static void request_time(void) {
   ESPComm.request_time(on_esp_time_received);
 }
 
-// Re-send all configuration to ESP8266 (called after ESP reset)
+static void request_weather(void) {
+  ESPComm.request_weather(on_esp_weather_received);
+}
+
 static void send_esp_config(void) {
-  app_log_debug("Re-sending ESP configuration...");
-  // No delays between these: ESPComm queues commands and drains them one at a
-  // time via the UART DMA-complete callback, so order is preserved without
-  // blocking. This can run from the Timer-ISR retry path (on_esp_error), where
-  // HAL_Delay would deadlock waiting on a SysTick that can't preempt it.
   ESPComm.set_wifi(wifi_ssid, wifi_password);
   ESPComm.set_weather_api_key(openweather_api_key);
   ESPComm.set_weather_location(weather_city, weather_country);
   ESPComm.request_status(on_esp_status_received);
 }
-static void send_esp_config_cb(void) {
-  send_esp_config();
-}
 static void on_esp_error(const char* error) {
   app_log_error("ESP error: %s", error);
 
   // ESP8266 WiFi connection failed - likely reset and lost config, re-send it
-  if (strstr(error, "WIFI_CONNECT_FAILED") != NULL) {
-    app_log_debug("ESP8266 WiFi failed, re-sending configuration...");
+  if (strcmp(error, "READY") == 0 || strstr(error, "WIFI_CONNECT_FAILED") != NULL) {
+    app_log_debug("Scheduling ESP8266 configuration");
     // Reset boot state to show status view again
     boot_complete = false;
-    ESP_READY = false;
     StatusView.set_wifi_state(BOOT_PHASE_IN_PROGRESS);
     StatusView.set_time_state(BOOT_PHASE_PENDING);
     StatusView.set_weather_state(BOOT_PHASE_PENDING);
     // Small delay before sending config
-    Timer.in(500, send_esp_config_cb);
-    return;
-  }
-
-  // Determine which request failed and schedule a retry
-  if (strstr(error, "NTP") != NULL) {
-    Timer.in(ESP_RETRY_DELAY, retry_time_cb);
-  } else if (strstr(error, "WEATHER") != NULL || (strstr(error, "JSON_PARSE") != NULL && !boot_complete)) {
-    // JSON_PARSE during boot is likely weather-related
-    Timer.in(ESP_RETRY_DELAY, retry_weather_cb);
-  } else if (strstr(error, "HTTP_") != NULL) {
-    // Generic HTTP error - retry the current boot phase
-    if (!boot_complete) {
-      if (StatusView.get_time_state() == BOOT_PHASE_IN_PROGRESS) {
-        Timer.in(ESP_RETRY_DELAY, retry_time_cb);
-      } else if (StatusView.get_weather_state() == BOOT_PHASE_IN_PROGRESS) {
-        Timer.in(ESP_RETRY_DELAY, retry_weather_cb);
-      }
-    }
+    schedule_esp_request(500, send_esp_config);
+  } else if (strcmp(error, "NO_WIFI") == 0) {
+    schedule_esp_request(5000, request_status);
+  } else if (strcmp(error, "WEATHER_API_KEY_NOT_SET") == 0 && openweather_api_key[0]) {
+    schedule_esp_request(5000, send_esp_config);
   }
 }
 static void on_esp_status_received(esp_status_t* status) {
   if (!status->valid || !status->connected) {
-    Timer.in(5000, on_esp_status_received_cb);
+    schedule_esp_request(5000, request_status);
   } else {
-    ESP_READY = true;
     // WiFi connected, mark complete and start time phase
     StatusView.set_wifi_state(BOOT_PHASE_COMPLETE);
     StatusView.set_time_state(BOOT_PHASE_IN_PROGRESS);
     // Request time first, then weather (to match boot status display order)
-    ESPComm.request_time(on_esp_time_received);
+    schedule_esp_request(0, request_time);
   }
   app_log_debug("ESP status: valid=%d connected=%d connecting=%d rssi=%d ip=%s", status->valid,
                 status->connected, status->connecting, status->rssi, status->ip_address);
@@ -327,7 +300,7 @@ static void on_esp_time_received(esp_time_t* time) {
       StatusView.set_weather_state(BOOT_PHASE_IN_PROGRESS);
     }
     // Always request weather after time sync
-    ESPComm.request_weather(on_esp_weather_received);
+    schedule_esp_request(0, request_weather);
   } else {
     app_log_error("Unable to fetch time!");
   }
@@ -346,9 +319,8 @@ static void on_esp_weather_received(esp_weather_t* weather) {
       StatusView.set_weather_state(BOOT_PHASE_COMPLETE);
       boot_complete = true;
       app_log_debug("Boot complete, switching to flip clock view");
-      // Start periodic weather/time refresh (10 minutes)
-      Timer.every(600000, request_weather_and_time_cb);
     }
+    schedule_esp_request(600000, request_time);
   } else {
     app_log_error("Unable to fetch weather!");
   }
@@ -476,15 +448,7 @@ static void init() {
   // HAL_Delay(1000);
   ESPComm.init(&huart2);
   ESPComm.set_error_callback(on_esp_error);
-  ESPComm.set_wifi(wifi_ssid, wifi_password);
-  HAL_Delay(100);
-  ESPComm.set_weather_api_key(openweather_api_key);
-  HAL_Delay(100);
-  ESPComm.set_weather_location(weather_city, weather_country);
-  HAL_Delay(100);
-
-  ESPComm.request_status(on_esp_status_received);
-  HAL_Delay(100);
+  schedule_esp_request(0, send_esp_config);
 
   NeoPixel.init(&htim2, TIM_CHANNEL_1, 17);
   NeoPixel.setBrightness(SettingsView.get_brightness());
@@ -572,6 +536,12 @@ static void run(void) {
   }
   AlarmView.check();
   ESPComm.process();
+  if (next_esp_request && HAL_GetTick() - esp_scheduled_at >= esp_delay) {
+    void (*request)(void) = next_esp_request;
+    // Allow time for a slow network response before retrying.
+    schedule_esp_request(30000, request);
+    request();
+  }
   Disk.process();
   NeoPixel.updateEffect();
 }

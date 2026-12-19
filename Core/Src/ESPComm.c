@@ -17,12 +17,12 @@ static uint16_t esp_rx_old_pos = 0;
 // Message parsing buffer
 #define ESP_MSG_BUFFER_SIZE 512
 static char esp_msg_buffer[ESP_MSG_BUFFER_SIZE];
-static bool esp_message_ready = false;
+static uint16_t msg_index = 0;
+static volatile bool restart_rx = false;
 
-// TX buffer (large enough for private key ~1800 bytes)
-#define ESP_TX_BUFFER_SIZE 2048
+#define ESP_TX_BUFFER_SIZE 384
 static char esp_tx_buffer[ESP_TX_BUFFER_SIZE];
-static bool esp_tx_busy = false;
+
 
 // Command queue - use smaller buffer for normal commands to save RAM
 #define ESP_CMD_QUEUE_SIZE 8
@@ -62,8 +62,7 @@ static void esp_process_dma_buffer(void);
 void esp_comm_init(UART_HandleTypeDef* huart) {
   esp_uart = huart;
   esp_rx_old_pos = 0;
-  esp_message_ready = false;
-  esp_tx_busy = false;
+  msg_index = 0;
   esp_cmd_queue_head = 0;
   esp_cmd_queue_tail = 0;
   esp_cmd_queue_count = 0;
@@ -79,19 +78,7 @@ void esp_comm_init(UART_HandleTypeDef* huart) {
 static bool esp_queue_command(const char* cmd) {
   size_t cmd_len = strlen(cmd);
 
-  // Large command - wait for queue to drain, then send directly
-  if (cmd_len >= ESP_CMD_QUEUE_ITEM_SIZE) {
-    // Wait for queue to empty and TX to complete
-    while (esp_tx_busy || esp_cmd_queue_count > 0) {
-      // Busy wait - acceptable for one-time setup
-    }
-    // Send directly
-    esp_tx_busy = true;
-    strncpy(esp_tx_buffer, cmd, ESP_TX_BUFFER_SIZE - 1);
-    esp_tx_buffer[ESP_TX_BUFFER_SIZE - 1] = '\0';
-    HAL_UART_Transmit_DMA(esp_uart, (uint8_t*)esp_tx_buffer, strlen(esp_tx_buffer));
-    return true;
-  }
+  if (cmd_len >= ESP_CMD_QUEUE_ITEM_SIZE) return false;
 
   // Normal command - queue it
   if (esp_cmd_queue_count >= ESP_CMD_QUEUE_SIZE) {
@@ -104,77 +91,35 @@ static bool esp_queue_command(const char* cmd) {
   esp_cmd_queue_tail = (esp_cmd_queue_tail + 1) % ESP_CMD_QUEUE_SIZE;
   esp_cmd_queue_count++;
 
-  // If not currently transmitting, start sending
-  if (!esp_tx_busy) {
-    esp_send_next_command();
-  }
-
   return true;
 }
 
 static void esp_send_next_command(void) {
-  if (esp_cmd_queue_count == 0) {
-    return;  // Queue empty
+  if (esp_cmd_queue_count == 0 || esp_uart->gState != HAL_UART_STATE_READY) return;
+
+  strcpy(esp_tx_buffer, esp_cmd_queue[esp_cmd_queue_head]);
+  if (HAL_UART_Transmit_DMA(esp_uart, (uint8_t*)esp_tx_buffer, strlen(esp_tx_buffer)) == HAL_OK) {
+    esp_cmd_queue_head = (esp_cmd_queue_head + 1) % ESP_CMD_QUEUE_SIZE;
+    esp_cmd_queue_count--;
   }
-
-  // Get command from head of queue
-  const char* cmd = esp_cmd_queue[esp_cmd_queue_head];
-  esp_cmd_queue_head = (esp_cmd_queue_head + 1) % ESP_CMD_QUEUE_SIZE;
-  esp_cmd_queue_count--;
-
-  // Send via DMA
-  esp_tx_busy = true;
-  strncpy(esp_tx_buffer, cmd, ESP_TX_BUFFER_SIZE - 1);
-  esp_tx_buffer[ESP_TX_BUFFER_SIZE - 1] = '\0';
-  HAL_UART_Transmit_DMA(esp_uart, (uint8_t*)esp_tx_buffer, strlen(esp_tx_buffer));
 }
 
 static void esp_process_dma_buffer(void) {
   // Get current DMA position
   uint16_t pos = ESP_RX_BUFFER_SIZE - __HAL_DMA_GET_COUNTER(esp_uart->hdmarx);
 
-  if (pos == esp_rx_old_pos) {
-    return;  // No new data
-  }
-
-  // Extract data between old_pos and pos
-  static uint16_t msg_index = 0;
-
-  if (pos > esp_rx_old_pos) {
-    // Linear copy
-    for (uint16_t i = esp_rx_old_pos; i < pos; i++) {
-      if (esp_rx_buffer[i] == '\n') {
-        // Message complete
-        esp_msg_buffer[msg_index] = '\0';
-        esp_message_ready = true;
-        msg_index = 0;
-      } else if (esp_rx_buffer[i] != '\r' && msg_index < ESP_MSG_BUFFER_SIZE - 1) {
-        esp_msg_buffer[msg_index++] = esp_rx_buffer[i];
-      }
-    }
-  } else {
-    // Wrap-around copy
-    for (uint16_t i = esp_rx_old_pos; i < ESP_RX_BUFFER_SIZE; i++) {
-      if (esp_rx_buffer[i] == '\n') {
-        esp_msg_buffer[msg_index] = '\0';
-        esp_message_ready = true;
-        msg_index = 0;
-      } else if (esp_rx_buffer[i] != '\r' && msg_index < ESP_MSG_BUFFER_SIZE - 1) {
-        esp_msg_buffer[msg_index++] = esp_rx_buffer[i];
-      }
-    }
-    for (uint16_t i = 0; i < pos; i++) {
-      if (esp_rx_buffer[i] == '\n') {
-        esp_msg_buffer[msg_index] = '\0';
-        esp_message_ready = true;
-        msg_index = 0;
-      } else if (esp_rx_buffer[i] != '\r' && msg_index < ESP_MSG_BUFFER_SIZE - 1) {
-        esp_msg_buffer[msg_index++] = esp_rx_buffer[i];
-      }
+  pos %= ESP_RX_BUFFER_SIZE;
+  while (esp_rx_old_pos != pos) {
+    uint8_t ch = esp_rx_buffer[esp_rx_old_pos];
+    esp_rx_old_pos = (esp_rx_old_pos + 1) % ESP_RX_BUFFER_SIZE;
+    if (ch == '\n') {
+      esp_msg_buffer[msg_index] = '\0';
+      esp_parse_response(esp_msg_buffer);
+      msg_index = 0;
+    } else if (ch != '\r' && msg_index < ESP_MSG_BUFFER_SIZE - 1) {
+      esp_msg_buffer[msg_index++] = ch;
     }
   }
-
-  esp_rx_old_pos = pos;
 }
 
 static void esp_parse_response(const char* response) {
@@ -326,8 +271,7 @@ static void esp_parse_status(const char* data) {
 static void init(UART_HandleTypeDef* huart) {
   esp_uart = huart;
   esp_rx_old_pos = 0;
-  esp_message_ready = false;
-  esp_tx_busy = false;
+  msg_index = 0;
   esp_cmd_queue_head = 0;
   esp_cmd_queue_tail = 0;
   esp_cmd_queue_count = 0;
@@ -411,14 +355,18 @@ static void set_error_callback(esp_error_callback_t callback) {
 }
 
 void process(void) {
-  // Process DMA buffer for complete messages
-  esp_process_dma_buffer();
-
-  // Parse if message ready
-  if (esp_message_ready) {
-    esp_parse_response(esp_msg_buffer);
-    esp_message_ready = false;
+  esp_send_next_command();
+  if (restart_rx) {
+    restart_rx = false;
+    HAL_UART_AbortReceive(esp_uart);
+    esp_rx_old_pos = 0;
+    msg_index = 0;
+    if (HAL_UART_Receive_DMA(esp_uart, esp_rx_buffer, ESP_RX_BUFFER_SIZE) != HAL_OK) {
+      restart_rx = true;
+      return;
+    }
   }
+  esp_process_dma_buffer();
 }
 
 // Helper function to be called from USART2_IRQHandler in stm32f4xx_it.c
@@ -429,23 +377,12 @@ static void uart_irq_handler(void) {
     (void)esp_uart->Instance->SR;
     (void)esp_uart->Instance->DR;
 
-    // Process any pending data
-    esp_process_dma_buffer();
-  }
-}
-
-void HAL_UART_TxCpltCallback(UART_HandleTypeDef* huart) {
-  if (huart == esp_uart) {
-    esp_tx_busy = false;
-    // Send next queued command if any
-    esp_send_next_command();
   }
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef* huart) {
   if (huart == esp_uart) {
-    // Handle error - DMA should keep running
-    esp_rx_old_pos = 0;
+    restart_rx = true;
   }
 }
 const struct espcomm ESPComm = {

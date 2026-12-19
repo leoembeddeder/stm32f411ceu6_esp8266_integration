@@ -1,7 +1,7 @@
 /*
  * ESP8266 Firmware for STM32 Communication
  *
- * This sketch runs on ESP8266 and provides NTP time, weather, and stock data
+ * This sketch runs on ESP8266 and provides NTP time and weather
  * to an STM32 microcontroller via UART (115200 baud).
  *
  * Uses the STM32Comm library for serial communication protocol handling.
@@ -10,7 +10,6 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266HTTPClient.h>
 #include <WiFiClient.h>
-#include <WiFiClientSecure.h>
 #include <WiFiUdp.h>
 #include <NTPClient.h>
 #include <ArduinoJson.h>
@@ -31,9 +30,6 @@ const char* DEFAULT_WIFI_PASSWORD = "YourWiFiPassword";
 char weatherApiKey[MAX_WEATHER_API_KEY_LEN + 1] = "your_api_key_here";
 char weatherCity[MAX_WEATHER_CITY_LEN + 1] = "San Francisco";
 char weatherCountry[MAX_WEATHER_COUNTRY_LEN + 1] = "US";
-
-// Stock API (Alpha Vantage)
-const char* STOCK_API_KEY = "your_api_key_here";
 
 // NTP Configuration
 const long UTC_OFFSET_SEC = 0;  // Return UTC, STM32 handles timezone conversion
@@ -74,16 +70,9 @@ const unsigned long WIFI_CHECK_INTERVAL = 100;
 unsigned long lastWifiCheck = 0;
 
 // Cache for API responses
-struct {
-  unsigned long lastWeatherUpdate = 0;
-  String weatherData = "";
-  unsigned long lastStockUpdate = 0;
-  String stockSymbol = "";
-  String stockData = "";
-} cache;
-
+char weatherData[96] = {};
+unsigned long lastWeatherUpdate = 0;
 const unsigned long WEATHER_CACHE_TIME = 900000;  // 15 minutes
-const unsigned long STOCK_CACHE_TIME = 60000;     // 1 minute
 
 // ============================================================================
 // WIFI CREDENTIALS (EEPROM)
@@ -92,7 +81,7 @@ const unsigned long STOCK_CACHE_TIME = 60000;     // 1 minute
 uint8_t calculateChecksum(const WiFiCredentials& creds) {
   uint8_t sum = 0;
   const uint8_t* data = (const uint8_t*)&creds;
-  for (size_t i = 0; i < sizeof(WiFiCredentials) - 1; i++) {
+  for (size_t i = 0; i < offsetof(WiFiCredentials, checksum); i++) {
     sum += data[i];
   }
   return sum;
@@ -235,9 +224,9 @@ void handleWeatherCommand(const char* params) {
 
   // Check cache
   unsigned long now = millis();
-  if (cache.weatherData.length() > 0 &&
-      (now - cache.lastWeatherUpdate) < WEATHER_CACHE_TIME) {
-    comm.send(cache.weatherData.c_str());
+  if (weatherData[0] &&
+      (now - lastWeatherUpdate) < WEATHER_CACHE_TIME) {
+    comm.send(weatherData);
     return;
   }
 
@@ -254,7 +243,9 @@ void handleWeatherCommand(const char* params) {
 
   // Use forecast API to get precipitation probability (pop)
   String url = "http://api.openweathermap.org/data/2.5/forecast?q=";
-  url += weatherCity;
+  String city(weatherCity);
+  city.replace(" ", "%20");
+  url += city;
   url += ",";
   url += weatherCountry;
   url += "&appid=";
@@ -263,7 +254,12 @@ void handleWeatherCommand(const char* params) {
 
   WiFiClient client;
   HTTPClient http;
-  http.begin(client, url);
+  http.useHTTP10(true);  // Stream the body without chunk framing
+  http.setTimeout(5000);
+  if (!http.begin(client, url)) {
+    comm.sendError("WEATHER_CONNECT");
+    return;
+  }
   int httpCode = http.GET();
 
   if (httpCode != 200) {
@@ -272,12 +268,15 @@ void handleWeatherCommand(const char* params) {
     return;
   }
 
-  String payload = http.getString();
+  StaticJsonDocument<192> filter;
+  JsonObject fields = filter["list"][0].to<JsonObject>();
+  fields["main"]["temp"] = true;
+  fields["main"]["humidity"] = true;
+  fields["weather"][0]["main"] = true;
+  fields["pop"] = true;
+  StaticJsonDocument<512> doc;
+  DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
   http.end();
-
-  // Forecast API response is larger than current weather API
-  StaticJsonDocument<2048> doc;
-  DeserializationError err = deserializeJson(doc, payload);
   if (err) {
     comm.debugf("JSON parse error: %s", err.c_str());
     comm.sendError("JSON_PARSE");
@@ -286,6 +285,11 @@ void handleWeatherCommand(const char* params) {
 
   // Forecast API returns data in list[0] for first period
   JsonObject forecast = doc["list"][0];
+  if (!forecast["main"]["temp"].is<float>() || !forecast["main"]["humidity"].is<int>() ||
+      !forecast["weather"][0]["main"].is<const char*>()) {
+    comm.sendError("WEATHER_INVALID");
+    return;
+  }
   float temp_c = forecast["main"]["temp"];
   int temp_f = (int)(temp_c * 9.0 / 5.0 + 32.0);
   const char* condition = forecast["weather"][0]["main"];
@@ -295,71 +299,10 @@ void handleWeatherCommand(const char* params) {
   float pop = forecast["pop"] | 0.0;
   int precip_chance = (int)(pop * 100);
 
-  String response = "WEATHER:";
-  response += String(temp_f) + "," + String((int)temp_c) + "," + String(condition) + "," + String(humidity) + "," + String(precip_chance);
-
-  cache.weatherData = response;
-  cache.lastWeatherUpdate = now;
-
-  comm.send(response.c_str());
-}
-
-void handleStockCommand(const char* params) {
-  String symbol = String(params);
-  symbol.trim();
-  symbol.toUpperCase();
-
-  unsigned long now = millis();
-  if (symbol == cache.stockSymbol && cache.stockData.length() > 0 &&
-      (now - cache.lastStockUpdate) < STOCK_CACHE_TIME) {
-    comm.send(cache.stockData.c_str());
-    return;
-  }
-
-  if (WiFi.status() != WL_CONNECTED) {
-    comm.sendError("NO_WIFI");
-    return;
-  }
-
-  String url = "http://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=";
-  url += symbol;
-  url += "&apikey=";
-  url += STOCK_API_KEY;
-
-  WiFiClient client;
-  HTTPClient http;
-  http.begin(client, url);
-  int httpCode = http.GET();
-
-  if (httpCode != 200) {
-    http.end();
-    comm.sendf("ERROR:HTTP_%d", httpCode);
-    return;
-  }
-
-  String payload = http.getString();
-  http.end();
-
-  StaticJsonDocument<1024> doc;
-  if (deserializeJson(doc, payload)) {
-    comm.sendError("JSON_PARSE");
-    return;
-  }
-
-  const char* priceStr = doc["Global Quote"]["05. price"];
-  if (!priceStr) {
-    comm.sendError("INVALID_SYMBOL");
-    return;
-  }
-
-  float price = atof(priceStr);
-  String response = "STOCK:" + symbol + ":" + String(price, 2);
-
-  cache.stockSymbol = symbol;
-  cache.stockData = response;
-  cache.lastStockUpdate = now;
-
-  comm.send(response.c_str());
+  snprintf(weatherData, sizeof(weatherData), "WEATHER:%d,%d,%.31s,%d,%d",
+           temp_f, (int)temp_c, condition, humidity, precip_chance);
+  lastWeatherUpdate = millis();
+  comm.send(weatherData);
 }
 
 void handleSetWeatherApiKeyCommand(const char* params) {
@@ -370,8 +313,8 @@ void handleSetWeatherApiKeyCommand(const char* params) {
   strncpy(weatherApiKey, params, MAX_WEATHER_API_KEY_LEN);
   weatherApiKey[MAX_WEATHER_API_KEY_LEN] = '\0';
   // Clear weather cache when API key changes
-  cache.weatherData = "";
-  cache.lastWeatherUpdate = 0;
+  weatherData[0] = '\0';
+  lastWeatherUpdate = 0;
   comm.debugf("Weather API key set, len: %d", strlen(weatherApiKey));
   comm.sendOK();
 }
@@ -400,8 +343,8 @@ void handleSetWeatherLocationCommand(const char* params) {
   weatherCountry[MAX_WEATHER_COUNTRY_LEN] = '\0';
 
   // Clear weather cache when location changes
-  cache.weatherData = "";
-  cache.lastWeatherUpdate = 0;
+  weatherData[0] = '\0';
+  lastWeatherUpdate = 0;
 
   comm.debugf("Weather location set: %s, %s", weatherCity, weatherCountry);
   comm.sendOK();
@@ -429,7 +372,6 @@ void setup() {
   comm.onCommand("STATUS", handleStatusCommand);
   comm.onCommand("TIME", handleTimeCommand);
   comm.onCommand("WEATHER", handleWeatherCommand);
-  comm.onCommand("STOCK", handleStockCommand);
   comm.onCommand("SET_WEATHER_API_KEY", handleSetWeatherApiKeyCommand);
   comm.onCommand("SET_WEATHER_LOCATION", handleSetWeatherLocationCommand);
 
@@ -460,7 +402,9 @@ void loop() {
   comm.process();
 
   // Keep NTP updated when connected
-  if (wifiState == WIFI_CONNECTED) {
+  static unsigned long lastAttempt = 0;
+  if (wifiState == WIFI_CONNECTED && millis() - lastAttempt >= NTP_UPDATE_INTERVAL) {
+    lastAttempt = millis();
     timeClient.update();
   }
 
